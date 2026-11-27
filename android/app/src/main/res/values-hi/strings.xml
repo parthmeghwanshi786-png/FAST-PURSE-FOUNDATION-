@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">FAST PURSE</string>
+    <string name="tagline">दैनिक ईएमआई वसूली एवं ऋण खाता</string>
+    <string name="admin_setup_title">प्रारंभिक एडमिन खाता सेटअप</string>
+    <string name="admin_setup_desc">FAST PURSE के लिए मुख्य एडमिन लॉगिन बनाएं। यह सुरक्षित रूप से ऑफ़लाइन सहेजा जाएगा।</string>
+    <string name="admin_login">एडमिन लॉगिन</string>
+    <string name="employee_login">कर्मचारी लॉगिन</string>
+    <string name="login_id">लॉगिन आईडी</string>
+    <string name="password">पासवर्ड</string>
+    <string name="sign_in">साइन इन करें</string>
+    <string name="sign_out">लॉग आउट</string>
+    <string name="dashboard">डैशबोर्ड</string>
+    <string name="collect_emi">ईएमआई वसूली</string>
+    <string name="customers">ग्राहक</string>
+    <string name="reports">रिपोर्ट</string>
+    <string name="employees">कर्मचारी</string>
+    <string name="total_customers">कुल ग्राहक</string>
+    <string name="active_loans">सक्रिय ऋण</string>
+    <string name="todays_collection">आज की वसूली</string>
+    <string name="monthly_collection">मासिक वसूली</string>
+    <string name="total_outstanding">कुल बकाया राशि</string>
+    <string name="total_collected">कुल प्राप्त राशि</string>
+    <string name="add_customer">नया ग्राहक जोड़ें</string>
+    <string name="add_employee">नया कर्मचारी जोड़ें</string>
+    <string name="search_customer_hint">नाम या मोबाइल नंबर से खोजें</string>
+    <string name="duplicate_emi_blocked">इस ग्राहक की आज की ईएमआई पहले ही जमा हो चुकी है।</string>
+    <string name="payment_receipt">भुगतान रसीद</string>
+    <string name="export_pdf">PDF डाउनलोड</string>
+    <string name="export_excel">Excel डाउनलोड</string>
+    <string name="sync_now">क्लाउड सिंक</string>
+    <string name="language_toggle">English</string>
+</resources>

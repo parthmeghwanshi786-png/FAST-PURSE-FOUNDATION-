@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">FAST PURSE</string>
+    <string name="tagline">Daily EMI Collection &amp; Loan Ledger</string>
+    <string name="admin_setup_title">Initial Admin Account Setup</string>
+    <string name="admin_setup_desc">Create the master administrator login for FAST PURSE. Stored securely offline.</string>
+    <string name="admin_login">Admin Login</string>
+    <string name="employee_login">Employee Login</string>
+    <string name="login_id">Login ID</string>
+    <string name="password">Password</string>
+    <string name="sign_in">Sign In</string>
+    <string name="sign_out">Sign Out</string>
+    <string name="dashboard">Dashboard</string>
+    <string name="collect_emi">Collect EMI</string>
+    <string name="customers">Customers</string>
+    <string name="reports">Reports</string>
+    <string name="employees">Employees</string>
+    <string name="total_customers">Total Customers</string>
+    <string name="active_loans">Active Loans</string>
+    <string name="todays_collection">Today\'s Collection</string>
+    <string name="monthly_collection">Monthly Collection</string>
+    <string name="total_outstanding">Total Outstanding</string>
+    <string name="total_collected">Total Collected</string>
+    <string name="add_customer">Add Customer</string>
+    <string name="add_employee">Add Employee</string>
+    <string name="search_customer_hint">Search by name or mobile number</string>
+    <string name="duplicate_emi_blocked">EMI already collected for this customer today.</string>
+    <string name="payment_receipt">Payment Receipt</string>
+    <string name="export_pdf">Export PDF</string>
+    <string name="export_excel">Export Excel</string>
+    <string name="sync_now">Cloud Sync</string>
+    <string name="language_toggle">हिन्दी</string>
+</resources>

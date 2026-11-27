@@ -1,0 +1,6 @@
+{
+  "name": "FAST PURSE",
+  "description": "Daily EMI loan collection, customer ledger, employee monitoring, bilingual Hindi/English offline-first PWA and native Kotlin Jetpack Compose Android project.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
