@@ -1,5 +1,5 @@
 import React from 'react';
-import {CheckCircle2, Download, Printer, X} from 'lucide-react';
+import {CheckCircle2, Download, MessageSquareShare, Printer, X} from 'lucide-react';
 import {EmiCollection, Language} from '../types';
 import {getTranslations} from '../i18n';
 import {exportReceiptPdf, formatINR} from '../utils/exportReports';
@@ -12,6 +12,18 @@ interface ReceiptModalProps {
 
 export const ReceiptModal: React.FC<ReceiptModalProps> = ({receipt, lang, onClose}) => {
   const t = getTranslations(lang);
+
+  const shareText =
+    `FAST PURSE - ${t.paymentReceipt}\n` +
+    `${t.receiptNumber}: ${receipt.receiptNumber}\n` +
+    `${t.customerName}: ${receipt.customerName}\n` +
+    `${t.amountPaid}: ${formatINR(receipt.amountCollected)}\n` +
+    `${t.closingBalance}: ${formatINR(receipt.remainingBalanceAfter)}\n` +
+    `${t.dateTime}: ${receipt.collectionDate} ${receipt.collectionTime}\n` +
+    `${t.collectedBy}: ${receipt.collectedByEmployeeName}`;
+
+  const cleanPhone = receipt.customerMobile.replace(/\D/g, '');
+  const whatsappHref = `https://wa.me/${cleanPhone.length === 10 ? `91${cleanPhone}` : cleanPhone}?text=${encodeURIComponent(shareText)}`;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
@@ -91,6 +103,16 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({receipt, lang, onClos
               {t.printReceipt}
             </button>
           </div>
+
+          <a
+            href={whatsappHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="w-full flex items-center justify-center gap-2 min-h-[46px] rounded-xl border border-emerald-200 bg-emerald-50 text-sm font-semibold text-emerald-900 hover:bg-emerald-100 transition-colors no-print"
+          >
+            <MessageSquareShare className="w-4 h-4" />
+            {t.sendCustomerReceipt}
+          </a>
 
           <button
             type="button"

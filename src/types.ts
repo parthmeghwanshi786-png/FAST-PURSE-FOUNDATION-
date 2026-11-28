@@ -2,26 +2,31 @@ export type UserRole = 'ADMIN' | 'EMPLOYEE';
 
 export interface AuthUser {
   id: string;
-  syncId: string;
+  uid: string;
+  adminUid: string;
   role: UserRole;
   loginId: string;
   name: string;
+  email: string;
 }
 
 export interface Employee {
   id: string;
-  syncId: string;
+  adminUid: string;
   fullName: string;
   loginId: string;
   mobileNumber: string;
+  invitedEmail: string;
+  passwordHash: string;
   isActive: boolean;
+  createdByUid: string;
   createdAt: number;
   updatedAt: number;
 }
 
 export interface Customer {
   id: string;
-  syncId: string;
+  adminUid: string;
   fullName: string;
   mobileNumber: string;
   address: string;
@@ -30,25 +35,24 @@ export interface Customer {
   loanStartDate: string;
   remainingBalance: number;
   assignedEmployeeId: string;
-  assignedEmployeeSyncId: string;
   assignedEmployeeName: string;
+  assignedEmployeeEmail: string;
   isClosed: boolean;
+  lastCollectionDate: string;
   createdAt: number;
   updatedAt: number;
-  pendingSync?: boolean;
 }
 
 export interface EmiCollection {
   id: string;
-  syncId: string;
+  adminUid: string;
   receiptNumber: string;
   customerId: string;
-  customerSyncId: string;
   customerName: string;
   customerMobile: string;
   collectedByEmployeeId: string;
-  collectedByEmployeeSyncId: string;
   collectedByEmployeeName: string;
+  collectedByEmail: string;
   amountCollected: number;
   previousBalance: number;
   remainingBalanceAfter: number;
@@ -56,7 +60,7 @@ export interface EmiCollection {
   collectionTime: string;
   collectedAtIso: string;
   collectedAtMillis: number;
-  pendingSync?: boolean;
+  createdAt?: number;
 }
 
 export type AppTab = 'dashboard' | 'collect' | 'customers' | 'reports' | 'employees';

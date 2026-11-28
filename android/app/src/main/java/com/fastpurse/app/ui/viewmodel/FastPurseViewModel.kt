@@ -131,6 +131,19 @@ class FastPurseViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun updateAdminCredentials(currentPassword: String, newLoginId: String, newName: String, newPassword: String?) {
+        viewModelScope.launch {
+            repo.updateAdminCredentials(currentPassword, newLoginId, newName, newPassword)
+                .onSuccess { updated ->
+                    _session.value = updated
+                    _statusMessage.value = "Admin Login ID & Password updated"
+                }
+                .onFailure { err ->
+                    _statusMessage.value = err.message ?: "Failed to update admin credentials"
+                }
+        }
+    }
+
     fun logout() {
         _session.value = null
         _latestReceipt.value = null
@@ -176,7 +189,7 @@ class FastPurseViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun collectEmi(customer: CustomerEntity) {
+    fun collectEmi(customer: CustomerEntity, customAmount: Double? = null) {
         val currentSession = _session.value ?: return
         viewModelScope.launch {
             val (collectorId, collectorSyncId, collectorName) = when (currentSession) {
@@ -194,13 +207,13 @@ class FastPurseViewModel(application: Application) : AndroidViewModel(applicatio
                     )
                 }
             }
-            repo.collectDailyEmi(customer.id, collectorId, collectorSyncId, collectorName)
+            repo.collectDailyEmi(customer.id, collectorId, collectorSyncId, collectorName, customAmount)
                 .onSuccess { receipt -> _latestReceipt.value = receipt }
                 .onFailure { err ->
-                    _statusMessage.value = if (err.message == "DUPLICATE_EMI_TODAY") {
-                        "Duplicate EMI blocked: already collected today for ${customer.fullName}"
-                    } else {
-                        err.message ?: "Collection failed"
+                    _statusMessage.value = when (err.message) {
+                        "DUPLICATE_EMI_TODAY" -> "Duplicate EMI blocked: already collected today for ${customer.fullName}"
+                        "INVALID_CUSTOM_AMOUNT" -> "Enter an amount between 1 and remaining balance (${customer.remainingBalance})"
+                        else -> err.message ?: "Collection failed"
                     }
                 }
         }

@@ -6,6 +6,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -20,10 +21,14 @@ import com.fastpurse.app.data.local.EmployeeEntity
 @Composable
 fun EmployeesScreen(
     employees: List<EmployeeEntity>,
+    currentAdminLoginId: String,
+    currentAdminName: String,
     onAddEmployee: (String, String, String, String) -> Unit,
-    onDeleteEmployee: (Long) -> Unit
+    onDeleteEmployee: (Long) -> Unit,
+    onUpdateAdminCredentials: (String, String, String, String?) -> Unit
 ) {
     var showAdd by remember { mutableStateOf(false) }
+    var showAdminCreds by remember { mutableStateOf(false) }
 
     Scaffold(
         floatingActionButton = {
@@ -34,23 +39,37 @@ fun EmployeesScreen(
             )
         }
     ) { padding ->
-        LazyColumn(
+        Column(
             modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            items(employees, key = { it.id }) { emp ->
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(16.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column {
-                            Text(emp.fullName, fontWeight = FontWeight.Bold)
-                            Text("ID: ${emp.loginId} · ${emp.mobileNumber}", style = MaterialTheme.typography.bodyMedium)
-                        }
-                        IconButton(onClick = { onDeleteEmployee(emp.id) }) {
-                            Icon(Icons.Default.Delete, contentDescription = "Remove Employee")
+            OutlinedButton(
+                onClick = { showAdminCreds = true },
+                modifier = Modifier.fillMaxWidth().height(50.dp)
+            ) {
+                Icon(Icons.Default.Key, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text("Change Admin Login ID & Password", fontWeight = FontWeight.SemiBold)
+            }
+
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(employees, key = { it.id }) { emp ->
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(16.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text(emp.fullName, fontWeight = FontWeight.Bold)
+                                Text("ID: ${emp.loginId} · ${emp.mobileNumber}", style = MaterialTheme.typography.bodyMedium)
+                            }
+                            IconButton(onClick = { onDeleteEmployee(emp.id) }) {
+                                Icon(Icons.Default.Delete, contentDescription = "Remove Employee")
+                            }
                         }
                     }
                 }
@@ -88,6 +107,55 @@ fun EmployeesScreen(
                 }) { Text("Save") }
             },
             dismissButton = { TextButton(onClick = { showAdd = false }) { Text("Cancel") } }
+        )
+    }
+
+    if (showAdminCreds) {
+        var currentPass by remember { mutableStateOf("") }
+        var newName by remember { mutableStateOf(currentAdminName) }
+        var newLoginId by remember { mutableStateOf(currentAdminLoginId) }
+        var newPassword by remember { mutableStateOf("") }
+
+        AlertDialog(
+            onDismissRequest = { showAdminCreds = false },
+            title = { Text("Change Admin ID & Password") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = currentPass,
+                        onValueChange = { currentPass = it },
+                        label = { Text("Current Password") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = newName,
+                        onValueChange = { newName = it },
+                        label = { Text("Admin Name") },
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = newLoginId,
+                        onValueChange = { newLoginId = it },
+                        label = { Text("New Login ID") },
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = newPassword,
+                        onValueChange = { newPassword = it },
+                        label = { Text("New Password (optional, min 6)") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    onUpdateAdminCredentials(currentPass, newLoginId, newName, newPassword.ifBlank { null })
+                    showAdminCreds = false
+                }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { showAdminCreds = false }) { Text("Cancel") } }
         )
     }
 }

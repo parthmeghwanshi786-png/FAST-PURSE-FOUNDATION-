@@ -1,14 +1,25 @@
 package com.fastpurse.app.ui.screens
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.fastpurse.app.R
 
@@ -21,53 +32,78 @@ fun LoginScreen(
     onAdminLogin: (loginId: String, password: String) -> Unit,
     onEmployeeLogin: (loginId: String, password: String) -> Unit
 ) {
-    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Employee, 1 = Admin
+    var selectedTab by remember { mutableIntStateOf(1) } // 0 = Employee, 1 = Admin
     var loginId by remember { mutableStateOf("") }
     var fullName by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(24.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
+            .background(Color(0xFFF1F5F9))
+            .verticalScroll(rememberScrollState())
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(Color(0xFF022C22), Color(0xFF065F46))
+                    ),
+                    shape = RoundedCornerShape(bottomStart = 28.dp, bottomEnd = 28.dp)
+                )
+                .padding(horizontal = 24.dp, vertical = 32.dp)
         ) {
-            Text(
-                text = stringResource(R.string.app_name),
-                style = MaterialTheme.typography.headlineSmall,
-                color = MaterialTheme.colorScheme.primary
-            )
-            OutlinedButton(onClick = onToggleLanguage) {
-                Text(if (isHindi) "English" else "हिन्दी")
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.app_name),
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color.White
+                    )
+                    OutlinedButton(
+                        onClick = onToggleLanguage,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
+                    ) {
+                        Text(if (isHindi) "English" else "हिन्दी")
+                    }
+                }
+                Text(
+                    text = stringResource(R.string.tagline),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color(0xFFA7F3D0)
+                )
+                Text(
+                    text = if (isHindi) "हर एजेंट का अलग हिसाब · कस्टम ईएमआई · ऑफ़लाइन सुरक्षा"
+                    else "Separate Agent Totals · Custom EMI · Offline Ledger",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFFFCD34D)
+                )
             }
         }
 
-        Spacer(Modifier.height(8.dp))
-        Text(
-            text = stringResource(R.string.tagline),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(20.dp))
 
         Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp),
+            shape = RoundedCornerShape(22.dp),
+            colors = CardDefaults.cardColors(containerColor = Color.White),
+            elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
         ) {
             Column(modifier = Modifier.padding(20.dp)) {
                 if (isAdminConfigured == false) {
                     Text(
                         text = stringResource(R.string.admin_setup_title),
-                        style = MaterialTheme.typography.titleLarge
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
@@ -88,6 +124,7 @@ fun LoginScreen(
                         value = loginId,
                         onValueChange = { loginId = it },
                         label = { Text(stringResource(R.string.login_id)) },
+                        leadingIcon = { Icon(Icons.Default.Key, contentDescription = null) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -96,7 +133,16 @@ fun LoginScreen(
                         value = password,
                         onValueChange = { password = it },
                         label = { Text(stringResource(R.string.password)) },
-                        visualTransformation = PasswordVisualTransformation(),
+                        leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                        trailingIcon = {
+                            IconButton(onClick = { showPassword = !showPassword }) {
+                                Icon(
+                                    if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = null
+                                )
+                            }
+                        },
+                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -104,7 +150,7 @@ fun LoginScreen(
                     Button(
                         onClick = { onSetupAdmin(loginId, fullName, password) },
                         modifier = Modifier.fillMaxWidth().height(54.dp),
-                        shape = RoundedCornerShape(12.dp)
+                        shape = RoundedCornerShape(14.dp)
                     ) {
                         Text("Create Master Admin", fontWeight = FontWeight.Bold)
                     }
@@ -127,6 +173,7 @@ fun LoginScreen(
                         value = loginId,
                         onValueChange = { loginId = it },
                         label = { Text(stringResource(R.string.login_id)) },
+                        leadingIcon = { Icon(Icons.Default.Key, contentDescription = null) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -135,7 +182,16 @@ fun LoginScreen(
                         value = password,
                         onValueChange = { password = it },
                         label = { Text(stringResource(R.string.password)) },
-                        visualTransformation = PasswordVisualTransformation(),
+                        leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                        trailingIcon = {
+                            IconButton(onClick = { showPassword = !showPassword }) {
+                                Icon(
+                                    if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = null
+                                )
+                            }
+                        },
+                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -146,12 +202,14 @@ fun LoginScreen(
                             else onEmployeeLogin(loginId, password)
                         },
                         modifier = Modifier.fillMaxWidth().height(54.dp),
-                        shape = RoundedCornerShape(12.dp)
+                        shape = RoundedCornerShape(14.dp)
                     ) {
                         Text(stringResource(R.string.sign_in), fontWeight = FontWeight.Bold)
                     }
                 }
             }
         }
+
+        Spacer(Modifier.height(24.dp))
     }
 }

@@ -62,6 +62,7 @@ export interface EmiCollectionRecord {
 }
 
 interface DatabaseSchema {
+  sessionSecret?: string;
   admin: AdminRecord | null;
   employees: EmployeeRecord[];
   customers: CustomerRecord[];
@@ -70,12 +71,12 @@ interface DatabaseSchema {
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const DB_FILE = path.join(DATA_DIR, 'fast-purse-db.json');
-const TOKEN_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 
 function ensureDb(): DatabaseSchema {
   fs.mkdirSync(DATA_DIR, {recursive: true});
   if (!fs.existsSync(DB_FILE)) {
     const initial: DatabaseSchema = {
+      sessionSecret: crypto.randomBytes(32).toString('hex'),
       admin: null,
       employees: [],
       customers: [],
@@ -85,7 +86,18 @@ function ensureDb(): DatabaseSchema {
     return initial;
   }
   const raw = fs.readFileSync(DB_FILE, 'utf8');
-  return JSON.parse(raw) as DatabaseSchema;
+  const parsed = JSON.parse(raw) as DatabaseSchema;
+  if (!parsed.sessionSecret) {
+    parsed.sessionSecret = crypto.randomBytes(32).toString('hex');
+    saveDb(parsed);
+  }
+  return parsed;
+}
+
+function getTokenSecret(): string {
+  const envSecret = process.env.SESSION_SECRET?.trim();
+  if (envSecret) return envSecret;
+  return ensureDb().sessionSecret!;
 }
 
 function saveDb(db: DatabaseSchema): void {
@@ -127,12 +139,13 @@ export interface TokenPayload {
 }
 
 export function signToken(payload: Omit<TokenPayload, 'exp'>): string {
+  const secret = getTokenSecret();
   const fullPayload: TokenPayload = {
     ...payload,
     exp: Date.now() + 1000 * 60 * 60 * 24 * 7, // 7 days
   };
   const body = Buffer.from(JSON.stringify(fullPayload)).toString('base64url');
-  const sig = crypto.createHmac('sha256', TOKEN_SECRET).update(body).digest('base64url');
+  const sig = crypto.createHmac('sha256', secret).update(body).digest('base64url');
   return `${body}.${sig}`;
 }
 
@@ -140,7 +153,8 @@ export function verifyToken(token: string): TokenPayload | null {
   const parts = token.split('.');
   if (parts.length !== 2) return null;
   const [body, sig] = parts;
-  const expectedSig = crypto.createHmac('sha256', TOKEN_SECRET).update(body).digest('base64url');
+  const secret = getTokenSecret();
+  const expectedSig = crypto.createHmac('sha256', secret).update(body).digest('base64url');
   const a = Buffer.from(sig);
   const b = Buffer.from(expectedSig);
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
@@ -156,9 +170,10 @@ export function verifyToken(token: string): TokenPayload | null {
 export function getAuthStatus() {
   const db = ensureDb();
   const envConfigured = Boolean(process.env.ADMIN_PASSCODE && process.env.ADMIN_PASSCODE.trim().length > 0);
+  const hasCustomAdmin = db.admin !== null;
   return {
-    adminConfigured: envConfigured || db.admin !== null,
-    envManaged: envConfigured,
+    adminConfigured: hasCustomAdmin || envConfigured,
+    envManaged: !hasCustomAdmin && envConfigured,
     employeeCount: db.employees.length,
   };
 }
@@ -191,28 +206,108 @@ export function setupInitialAdmin(loginId: string, name: string, password: strin
   };
 }
 
-export function authenticateAdmin(loginId: string, password: string) {
+export function authenticateAdmin(loginId: string, password: string): {
+  user: {id: string; syncId: string; loginId: string; name: string; role: UserRole} | null;
+  reason?: string;
+} {
   const db = ensureDb();
   const envPasscode = process.env.ADMIN_PASSCODE?.trim();
   const cleanLogin = loginId.trim().toLowerCase();
 
+  // Once Admin has claimed or customized credentials in db.admin, verify strictly against db.admin
+  if (db.admin) {
+    if (db.admin.loginId === cleanLogin && verifyPassword(password, db.admin.passwordHash)) {
+      return {
+        user: {
+          id: 'admin-master',
+          syncId: 'admin-master',
+          loginId: db.admin.loginId,
+          name: db.admin.name,
+          role: 'ADMIN' as UserRole,
+        },
+      };
+    }
+    if (cleanLogin === 'admin' && db.admin.loginId !== 'admin') {
+      return {
+        user: null,
+        reason: 'Admin Login ID was customized. Sign in with your custom Admin Login ID and password.',
+      };
+    }
+    return {user: null, reason: 'Incorrect Admin Login ID or password.'};
+  }
+
   if (envPasscode) {
-    if (cleanLogin !== 'admin' || !verifyEnvAdminPasscode(password, envPasscode)) {
-      return null;
+    if (cleanLogin !== 'admin') {
+      return {
+        user: null,
+        reason: 'When using ADMIN_PASSCODE secret, Admin Login ID must be "admin".',
+      };
+    }
+    if (!verifyEnvAdminPasscode(password, envPasscode)) {
+      return {
+        user: null,
+        reason: 'Incorrect password. Check your ADMIN_PASSCODE value in AI Studio Settings → Secrets.',
+      };
     }
     return {
-      id: 'admin-master',
-      syncId: 'admin-master',
-      loginId: 'admin',
-      name: 'Administrator',
-      role: 'ADMIN' as UserRole,
+      user: {
+        id: 'admin-master',
+        syncId: 'admin-master',
+        loginId: 'admin',
+        name: 'Administrator',
+        role: 'ADMIN' as UserRole,
+      },
     };
   }
 
-  if (!db.admin) return null;
-  if (db.admin.loginId !== cleanLogin || !verifyPassword(password, db.admin.passwordHash)) {
-    return null;
+  return {user: null, reason: 'Admin account is not set up yet.'};
+}
+
+export function updateAdminCredentials(input: {
+  currentPassword: string;
+  newLoginId: string;
+  newName: string;
+  newPassword?: string;
+}) {
+  const db = ensureDb();
+  const envPasscode = process.env.ADMIN_PASSCODE?.trim();
+  const currentPass = input.currentPassword || '';
+
+  let verified = false;
+  if (db.admin) {
+    verified = verifyPassword(currentPass, db.admin.passwordHash);
+  } else if (envPasscode) {
+    verified = verifyEnvAdminPasscode(currentPass, envPasscode);
   }
+
+  if (!verified) {
+    throw new Error('Current password is incorrect');
+  }
+
+  const cleanLogin = input.newLoginId.trim().toLowerCase();
+  const cleanName = input.newName.trim() || db.admin?.name || 'Administrator';
+  if (cleanLogin.length < 3) {
+    throw new Error('New Login ID must be at least 3 characters');
+  }
+
+  let nextHash = db.admin?.passwordHash || '';
+  if (input.newPassword && input.newPassword.length > 0) {
+    if (input.newPassword.length < 6) {
+      throw new Error('New password must be at least 6 characters');
+    }
+    nextHash = hashPassword(input.newPassword);
+  } else if (!nextHash) {
+    nextHash = hashPassword(currentPass);
+  }
+
+  db.admin = {
+    loginId: cleanLogin,
+    name: cleanName,
+    passwordHash: nextHash,
+    createdAt: db.admin?.createdAt || Date.now(),
+  };
+  saveDb(db);
+
   return {
     id: 'admin-master',
     syncId: 'admin-master',
@@ -222,18 +317,32 @@ export function authenticateAdmin(loginId: string, password: string) {
   };
 }
 
-export function authenticateEmployee(loginId: string, password: string) {
+export function authenticateEmployee(loginId: string, password: string): {
+  user: {id: string; syncId: string; loginId: string; name: string; role: UserRole} | null;
+  reason?: string;
+} {
   const db = ensureDb();
+  if (db.employees.length === 0) {
+    return {
+      user: null,
+      reason: 'No employees created yet. Switch to the Admin Login tab to sign in as Admin first.',
+    };
+  }
   const cleanLogin = loginId.trim().toLowerCase();
   const emp = db.employees.find((e) => e.loginId === cleanLogin);
-  if (!emp || !emp.isActive) return null;
-  if (!verifyPassword(password, emp.passwordHash)) return null;
+  if (!emp) return {user: null, reason: 'Invalid Employee Login ID or password.'};
+  if (!emp.isActive) return {user: null, reason: 'This employee account is inactive.'};
+  if (!verifyPassword(password, emp.passwordHash)) {
+    return {user: null, reason: 'Invalid Employee Login ID or password.'};
+  }
   return {
-    id: emp.id,
-    syncId: emp.syncId,
-    loginId: emp.loginId,
-    name: emp.fullName,
-    role: 'EMPLOYEE' as UserRole,
+    user: {
+      id: emp.id,
+      syncId: emp.syncId,
+      loginId: emp.loginId,
+      name: emp.fullName,
+      role: 'EMPLOYEE' as UserRole,
+    },
   };
 }
 
@@ -408,6 +517,7 @@ export function collectDailyEmi(input: {
   customerId: string;
   collectionDate: string;
   collectionTime: string;
+  customAmount?: number;
   requesterRole: UserRole;
   requesterId: string;
   requesterName: string;
@@ -434,7 +544,17 @@ export function collectDailyEmi(input: {
     throw err;
   }
 
-  const amountCollected = Math.min(customer.dailyEmiAmount, customer.remainingBalance);
+  let amountCollected = Math.min(customer.dailyEmiAmount, customer.remainingBalance);
+  if (input.customAmount !== undefined) {
+    const parsed = Number(input.customAmount);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      throw new Error('Collection amount must be greater than zero');
+    }
+    if (parsed > customer.remainingBalance) {
+      throw new Error('Collection amount cannot exceed remaining balance');
+    }
+    amountCollected = Number(parsed.toFixed(2));
+  }
   const newBalance = Math.max(0, Number((customer.remainingBalance - amountCollected).toFixed(2)));
   const now = Date.now();
 

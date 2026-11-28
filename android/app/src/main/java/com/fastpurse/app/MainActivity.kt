@@ -134,6 +134,8 @@ fun FastPurseApp(vm: FastPurseViewModel = viewModel()) {
                 0 -> DashboardScreen(
                     metrics = metrics,
                     isAdmin = isAdmin,
+                    employees = employees,
+                    collections = visibleCollections,
                     onNavigateCollect = { activeTab = 1 },
                     onNavigateAddCustomer = { activeTab = 2 },
                     onNavigateReports = { activeTab = 3 },
@@ -155,14 +157,20 @@ fun FastPurseApp(vm: FastPurseViewModel = viewModel()) {
                 3 -> ReportsScreen(
                     collections = visibleCollections,
                     customers = visibleCustomers,
+                    employees = employees,
+                    isAdmin = isAdmin,
                     onExportPdf = vm::exportPdf,
                     onExportExcel = vm::exportExcel
                 )
                 4 -> if (isAdmin) {
+                    val adminSession = session as AuthSession.Admin
                     EmployeesScreen(
                         employees = employees,
+                        currentAdminLoginId = adminSession.loginId,
+                        currentAdminName = adminSession.name,
                         onAddEmployee = vm::addEmployee,
-                        onDeleteEmployee = vm::deleteEmployee
+                        onDeleteEmployee = vm::deleteEmployee,
+                        onUpdateAdminCredentials = vm::updateAdminCredentials
                     )
                 }
             }

@@ -2,5 +2,6 @@
   "admin": null,
   "employees": [],
   "customers": [],
-  "collections": []
+  "collections": [],
+  "sessionSecret": "39aa246498de31e8affeb1c025ff69d19262f88a530406c93c6a70023a2432e0"
 }

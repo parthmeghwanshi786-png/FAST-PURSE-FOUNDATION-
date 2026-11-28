@@ -1,0 +1,368 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny everything unless explicitly allowed below
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email is string
+        && request.auth.token.email.size() <= 180;
+    }
+
+    function userEmail() {
+      return request.auth.token.email.lower();
+    }
+
+    function isOwner(uid) {
+      return isVerifiedUser() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser()
+        && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function isActiveEmployeeRecord(empId, adminUid) {
+      return isValidId(empId)
+        && isValidId(adminUid)
+        && exists(/databases/$(database)/documents/employees/$(empId))
+        && get(/databases/$(database)/documents/employees/$(empId)).data.adminUid == adminUid
+        && get(/databases/$(database)/documents/employees/$(empId)).data.isActive == true
+        && get(/databases/$(database)/documents/employees/$(empId)).data.invitedEmail == userEmail();
+    }
+
+    function isActiveEmployeeForAdmin(adminUid) {
+      return isVerifiedUser()
+        && isValidId(adminUid)
+        && exists(/databases/$(database)/documents/agentSessions/$(request.auth.uid))
+        && get(/databases/$(database)/documents/agentSessions/$(request.auth.uid)).data.adminUid == adminUid
+        && isActiveEmployeeRecord(
+          get(/databases/$(database)/documents/agentSessions/$(request.auth.uid)).data.employeeId,
+          adminUid
+        );
+    }
+
+    function isValidAdmin(data) {
+      return data.keys().hasAll(['uid', 'email', 'name', 'loginId', 'passwordHash', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'name', 'loginId', 'passwordHash', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 180
+        && data.email == userEmail()
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.loginId is string && data.loginId.size() >= 3 && data.loginId.size() <= 64
+        && data.passwordHash is string && data.passwordHash.size() >= 20 && data.passwordHash.size() <= 256
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmployee(data) {
+      return data.keys().hasAll([
+          'id', 'adminUid', 'fullName', 'loginId', 'mobileNumber', 'invitedEmail',
+          'passwordHash', 'isActive', 'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'adminUid', 'fullName', 'loginId', 'mobileNumber', 'invitedEmail',
+          'passwordHash', 'isActive', 'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.adminUid)
+        && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 100
+        && data.loginId is string && data.loginId.size() >= 3 && data.loginId.size() <= 64
+        && data.mobileNumber is string && data.mobileNumber.matches('^[0-9]{10}$')
+        && data.invitedEmail is string && data.invitedEmail.size() >= 5 && data.invitedEmail.size() <= 180
+        && data.passwordHash is string && data.passwordHash.size() >= 20 && data.passwordHash.size() <= 256
+        && data.isActive is bool
+        && isValidId(data.createdByUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAgentSession(data) {
+      return data.keys().hasAll(['uid', 'adminUid', 'employeeId', 'invitedEmail', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'adminUid', 'employeeId', 'invitedEmail', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && isValidId(data.adminUid)
+        && isValidId(data.employeeId)
+        && data.invitedEmail is string && data.invitedEmail.size() >= 5 && data.invitedEmail.size() <= 180
+        && data.invitedEmail == userEmail()
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCustomer(data) {
+      return data.keys().hasAll([
+          'id', 'adminUid', 'fullName', 'mobileNumber', 'address', 'loanAmount', 'dailyEmiAmount',
+          'loanStartDate', 'remainingBalance', 'assignedEmployeeId', 'assignedEmployeeName',
+          'assignedEmployeeEmail', 'isClosed', 'lastCollectionDate', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'adminUid', 'fullName', 'mobileNumber', 'address', 'loanAmount', 'dailyEmiAmount',
+          'loanStartDate', 'remainingBalance', 'assignedEmployeeId', 'assignedEmployeeName',
+          'assignedEmployeeEmail', 'isClosed', 'lastCollectionDate', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.adminUid)
+        && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120
+        && data.mobileNumber is string && data.mobileNumber.matches('^[0-9]{10}$')
+        && data.address is string && data.address.size() >= 2 && data.address.size() <= 240
+        && data.loanAmount is number && data.loanAmount > 0
+        && data.dailyEmiAmount is number && data.dailyEmiAmount > 0 && data.dailyEmiAmount <= data.loanAmount
+        && data.loanStartDate is string && data.loanStartDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.remainingBalance is number && data.remainingBalance >= 0 && data.remainingBalance <= data.loanAmount
+        && isValidId(data.assignedEmployeeId)
+        && data.assignedEmployeeName is string && data.assignedEmployeeName.size() >= 1 && data.assignedEmployeeName.size() <= 100
+        && data.assignedEmployeeEmail is string && data.assignedEmployeeEmail.size() >= 5 && data.assignedEmployeeEmail.size() <= 180
+        && data.isClosed is bool
+        && data.lastCollectionDate is string && data.lastCollectionDate.size() <= 10
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCollection(data) {
+      return data.keys().hasAll([
+          'id', 'adminUid', 'receiptNumber', 'customerId', 'customerName', 'customerMobile',
+          'collectedByEmployeeId', 'collectedByEmployeeName', 'collectedByEmail',
+          'amountCollected', 'previousBalance', 'remainingBalanceAfter',
+          'collectionDate', 'collectionTime', 'collectedAtIso', 'collectedAtMillis', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'adminUid', 'receiptNumber', 'customerId', 'customerName', 'customerMobile',
+          'collectedByEmployeeId', 'collectedByEmployeeName', 'collectedByEmail',
+          'amountCollected', 'previousBalance', 'remainingBalanceAfter',
+          'collectionDate', 'collectionTime', 'collectedAtIso', 'collectedAtMillis', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.adminUid)
+        && data.receiptNumber is string && data.receiptNumber.size() >= 6 && data.receiptNumber.size() <= 40
+        && isValidId(data.customerId)
+        && data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 120
+        && data.customerMobile is string && data.customerMobile.matches('^[0-9]{10}$')
+        && isValidId(data.collectedByEmployeeId)
+        && data.collectedByEmployeeName is string && data.collectedByEmployeeName.size() >= 1 && data.collectedByEmployeeName.size() <= 100
+        && data.collectedByEmail is string && data.collectedByEmail.size() >= 5 && data.collectedByEmail.size() <= 180
+        && data.amountCollected is number && data.amountCollected > 0
+        && data.previousBalance is number && data.previousBalance >= data.amountCollected
+        && data.remainingBalanceAfter is number && data.remainingBalanceAfter >= 0 && data.remainingBalanceAfter <= data.previousBalance
+        && data.collectionDate is string && data.collectionDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.collectionTime is string && data.collectionTime.size() >= 4 && data.collectionTime.size() <= 16
+        && data.collectedAtIso is string && data.collectedAtIso.size() >= 10 && data.collectedAtIso.size() <= 40
+        && data.collectedAtMillis is number && data.collectedAtMillis > 0
+        && data.createdAt is timestamp;
+    }
+
+    // 1. Admins collection: any verified Google user can register their own isolated Admin workspace
+    //    (unless they already hold an active agent session), and only the owner can read/update their own profile.
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && isOwner(uid);
+      allow list: if false;
+      allow create: if isValidId(uid)
+        && isOwner(uid)
+        && !exists(/databases/$(database)/documents/agentSessions/$(uid))
+        && isValidAdmin(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(uid)
+        && isOwner(uid)
+        && isValidAdmin(incoming())
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'loginId', 'passwordHash', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // 2. Employees collection: ONLY the owning Admin (adminUid == auth.uid) can invite, update credentials, or delete.
+    //    Invited Agents can read/query only records invited to their own verified Gmail.
+    match /employees/{employeeId} {
+      allow get: if isValidId(employeeId) && (
+        (isAdmin() && existing().adminUid == request.auth.uid)
+        || (isVerifiedUser() && existing().invitedEmail == userEmail())
+      );
+      allow list: if isVerifiedUser() && (
+        resource.data.adminUid == request.auth.uid
+        || resource.data.invitedEmail == userEmail()
+      );
+      allow create: if isValidId(employeeId)
+        && isAdmin()
+        && isValidEmployee(incoming())
+        && incoming().id == employeeId
+        && incoming().adminUid == request.auth.uid
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(employeeId)
+        && isAdmin()
+        && existing().adminUid == request.auth.uid
+        && isValidEmployee(incoming())
+        && incoming().id == existing().id
+        && incoming().adminUid == existing().adminUid
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'fullName', 'loginId', 'mobileNumber', 'invitedEmail', 'passwordHash', 'isActive', 'updatedAt'
+        ]);
+      allow delete: if isValidId(employeeId)
+        && isAdmin()
+        && existing().adminUid == request.auth.uid;
+    }
+
+    // 3. Agent session bindings: invited agent binds their UID strictly to their active employee record and owning Admin
+    match /agentSessions/{uid} {
+      allow get: if isValidId(uid) && (
+        isOwner(uid) || (isAdmin() && existing().adminUid == request.auth.uid)
+      );
+      allow list: if isVerifiedUser() && (
+        resource.data.uid == request.auth.uid || resource.data.adminUid == request.auth.uid
+      );
+      allow create: if isValidId(uid)
+        && isOwner(uid)
+        && !isAdmin()
+        && isValidAgentSession(incoming())
+        && isActiveEmployeeRecord(incoming().employeeId, incoming().adminUid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(uid)
+        && isOwner(uid)
+        && isValidAgentSession(incoming())
+        && isActiveEmployeeRecord(incoming().employeeId, incoming().adminUid)
+        && incoming().uid == existing().uid
+        && incoming().adminUid == existing().adminUid
+        && incoming().employeeId == existing().employeeId
+        && incoming().invitedEmail == existing().invitedEmail
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['updatedAt']);
+      allow delete: if isValidId(uid)
+        && isAdmin()
+        && existing().adminUid == request.auth.uid;
+    }
+
+    // 4. Customers ledger: owning Admin manages all; active invited Agent manages only their assigned customers
+    //    Manual delete supported by owning Admin or assigned active Agent (e.g. early full payoff / removal).
+    match /customers/{customerId} {
+      allow get: if isValidId(customerId) && (
+        (isAdmin() && existing().adminUid == request.auth.uid)
+        || (isActiveEmployeeForAdmin(existing().adminUid) && existing().assignedEmployeeEmail == userEmail())
+      );
+      allow list: if isVerifiedUser() && (
+        resource.data.adminUid == request.auth.uid
+        || resource.data.assignedEmployeeEmail == userEmail()
+      );
+      allow create: if isValidId(customerId)
+        && isVerifiedUser()
+        && isValidCustomer(incoming())
+        && incoming().id == customerId
+        && incoming().remainingBalance == incoming().loanAmount
+        && incoming().isClosed == false
+        && incoming().lastCollectionDate == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/employees/$(incoming().assignedEmployeeId))
+        && get(/databases/$(database)/documents/employees/$(incoming().assignedEmployeeId)).data.adminUid == incoming().adminUid
+        && (
+          (isAdmin() && incoming().adminUid == request.auth.uid)
+          || (isActiveEmployeeForAdmin(incoming().adminUid) && incoming().assignedEmployeeEmail == userEmail())
+        );
+      allow update: if isValidId(customerId)
+        && isVerifiedUser()
+        && isValidCustomer(incoming())
+        && incoming().id == existing().id
+        && incoming().adminUid == existing().adminUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isAdmin()
+            && existing().adminUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName', 'mobileNumber', 'address', 'assignedEmployeeId',
+              'assignedEmployeeName', 'assignedEmployeeEmail',
+              'remainingBalance', 'isClosed', 'lastCollectionDate', 'updatedAt'
+            ])
+          )
+          || (
+            isActiveEmployeeForAdmin(existing().adminUid)
+            && existing().assignedEmployeeEmail == userEmail()
+            && existing().isClosed == false
+            && existing().remainingBalance > 0
+            && incoming().assignedEmployeeId == existing().assignedEmployeeId
+            && incoming().assignedEmployeeEmail == existing().assignedEmployeeEmail
+            && incoming().loanAmount == existing().loanAmount
+            && incoming().dailyEmiAmount == existing().dailyEmiAmount
+            && incoming().remainingBalance < existing().remainingBalance
+            && incoming().isClosed == (incoming().remainingBalance <= 0)
+            && incoming().lastCollectionDate.size() == 10
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'remainingBalance', 'isClosed', 'lastCollectionDate', 'updatedAt'
+            ])
+            && existsAfter(/databases/$(database)/documents/collections/$(customerId + '_' + incoming().lastCollectionDate))
+          )
+        );
+      allow delete: if isValidId(customerId) && (
+        (isAdmin() && existing().adminUid == request.auth.uid)
+        || (isActiveEmployeeForAdmin(existing().adminUid) && existing().assignedEmployeeEmail == userEmail())
+      );
+    }
+
+    // 5. Immutable EMI collections: keyed by {customerId}_{collectionDate} with atomic balance verification
+    match /collections/{collectionId} {
+      allow get: if isValidId(collectionId) && (
+        (isAdmin() && existing().adminUid == request.auth.uid)
+        || (isActiveEmployeeForAdmin(existing().adminUid) && existing().collectedByEmail == userEmail())
+      );
+      allow list: if isVerifiedUser() && (
+        resource.data.adminUid == request.auth.uid
+        || resource.data.collectedByEmail == userEmail()
+      );
+      allow create: if isValidId(collectionId)
+        && isVerifiedUser()
+        && isValidCollection(incoming())
+        && incoming().id == collectionId
+        && collectionId == incoming().customerId + '_' + incoming().collectionDate
+        && !exists(/databases/$(database)/documents/collections/$(collectionId))
+        && exists(/databases/$(database)/documents/customers/$(incoming().customerId))
+        && get(/databases/$(database)/documents/customers/$(incoming().customerId)).data.adminUid == incoming().adminUid
+        && incoming().createdAt == request.time
+        && (
+          (isAdmin() && incoming().adminUid == request.auth.uid)
+          || (
+            isActiveEmployeeForAdmin(incoming().adminUid)
+            && incoming().collectedByEmail == userEmail()
+            && get(/databases/$(database)/documents/customers/$(incoming().customerId)).data.assignedEmployeeEmail == userEmail()
+          )
+        )
+        && getAfter(/databases/$(database)/documents/customers/$(incoming().customerId)).data.remainingBalance == incoming().remainingBalanceAfter
+        && getAfter(/databases/$(database)/documents/customers/$(incoming().customerId)).data.lastCollectionDate == incoming().collectionDate;
+      allow update: if false;
+      allow delete: if isValidId(collectionId)
+        && isAdmin()
+        && existing().adminUid == request.auth.uid;
+    }
+  }
+}

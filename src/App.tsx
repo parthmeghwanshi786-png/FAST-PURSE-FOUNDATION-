@@ -1,16 +1,34 @@
-import React, {useCallback, useEffect, useMemo, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {onAuthStateChanged, signOut} from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  onSnapshot,
+  query,
+  runTransaction,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
 import {
   AlertCircle,
   CheckCircle2,
+  Cloud,
   CloudOff,
-  CloudUpload,
   Edit3,
   FileSpreadsheet,
   FileText,
   Globe,
   IndianRupee,
+  KeyRound,
   LayoutDashboard,
   LogOut,
+  MailCheck,
   Plus,
   Search,
   Smartphone,
@@ -20,17 +38,19 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import {AuthScreen} from './components/AuthScreen';
 import {AndroidGuideModal} from './components/AndroidGuideModal';
+import {AuthScreen} from './components/AuthScreen';
 import {PWAInstallButton} from './components/PWAInstallButton';
 import {ReceiptModal} from './components/ReceiptModal';
 import {
-  cacheSnapshotLocally,
-  collectEmiOffline,
-  getPendingSyncItems,
-  loadLocalSnapshot,
-  saveCustomerOffline,
-} from './db/offlineDb';
+  auth,
+  db,
+  handleFirestoreError,
+  hashPassword,
+  OperationType,
+  timestampToMillis,
+  verifyPassword,
+} from './firebase';
 import {getTranslations} from './i18n';
 import {AppTab, AuthUser, Customer, EmiCollection, Employee, Language} from './types';
 import {exportReportToExcel, exportReportToPdf, formatINR} from './utils/exportReports';
@@ -47,14 +67,73 @@ function nowTimeStr(): string {
   return new Date().toTimeString().slice(0, 8);
 }
 
+function normalizeEmployee(raw: Record<string, unknown>, id: string): Employee {
+  return {
+    id: String(raw.id || id),
+    adminUid: String(raw.adminUid || raw.createdByUid || ''),
+    fullName: String(raw.fullName || ''),
+    loginId: String(raw.loginId || ''),
+    mobileNumber: String(raw.mobileNumber || ''),
+    invitedEmail: String(raw.invitedEmail || '').toLowerCase(),
+    passwordHash: String(raw.passwordHash || ''),
+    isActive: Boolean(raw.isActive),
+    createdByUid: String(raw.createdByUid || ''),
+    createdAt: timestampToMillis(raw.createdAt),
+    updatedAt: timestampToMillis(raw.updatedAt),
+  };
+}
+
+function normalizeCustomer(raw: Record<string, unknown>, id: string): Customer {
+  return {
+    id: String(raw.id || id),
+    adminUid: String(raw.adminUid || ''),
+    fullName: String(raw.fullName || ''),
+    mobileNumber: String(raw.mobileNumber || ''),
+    address: String(raw.address || ''),
+    loanAmount: Number(raw.loanAmount || 0),
+    dailyEmiAmount: Number(raw.dailyEmiAmount || 0),
+    loanStartDate: String(raw.loanStartDate || ''),
+    remainingBalance: Number(raw.remainingBalance || 0),
+    assignedEmployeeId: String(raw.assignedEmployeeId || ''),
+    assignedEmployeeName: String(raw.assignedEmployeeName || ''),
+    assignedEmployeeEmail: String(raw.assignedEmployeeEmail || '').toLowerCase(),
+    isClosed: Boolean(raw.isClosed),
+    lastCollectionDate: String(raw.lastCollectionDate || ''),
+    createdAt: timestampToMillis(raw.createdAt),
+    updatedAt: timestampToMillis(raw.updatedAt),
+  };
+}
+
+function normalizeCollection(raw: Record<string, unknown>, id: string): EmiCollection {
+  return {
+    id: String(raw.id || id),
+    adminUid: String(raw.adminUid || ''),
+    receiptNumber: String(raw.receiptNumber || ''),
+    customerId: String(raw.customerId || ''),
+    customerName: String(raw.customerName || ''),
+    customerMobile: String(raw.customerMobile || ''),
+    collectedByEmployeeId: String(raw.collectedByEmployeeId || ''),
+    collectedByEmployeeName: String(raw.collectedByEmployeeName || ''),
+    collectedByEmail: String(raw.collectedByEmail || '').toLowerCase(),
+    amountCollected: Number(raw.amountCollected || 0),
+    previousBalance: Number(raw.previousBalance || 0),
+    remainingBalanceAfter: Number(raw.remainingBalanceAfter || 0),
+    collectionDate: String(raw.collectionDate || ''),
+    collectionTime: String(raw.collectionTime || ''),
+    collectedAtIso: String(raw.collectedAtIso || ''),
+    collectedAtMillis: Number(raw.collectedAtMillis || 0),
+    createdAt: timestampToMillis(raw.createdAt),
+  };
+}
+
 export default function App() {
   const [lang, setLang] = useState<Language>('en');
   const t = getTranslations(lang);
 
-  // Auth state kept strictly in React memory (never localStorage/sessionStorage)
-  const [authStatus, setAuthStatus] = useState<{adminConfigured: boolean; envManaged: boolean} | null>(null);
-  const [token, setToken] = useState<string | null>(null);
+  const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<AuthUser | null>(null);
+  const userRef = useRef<AuthUser | null>(null);
+  userRef.current = user;
 
   const [activeTab, setActiveTab] = useState<AppTab>('dashboard');
   const [isOnline, setIsOnline] = useState<boolean>(typeof navigator !== 'undefined' ? navigator.onLine : true);
@@ -62,24 +141,34 @@ export default function App() {
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [collections, setCollections] = useState<EmiCollection[]>([]);
-  const [pendingCount, setPendingCount] = useState<number>(0);
 
   const [toast, setToast] = useState<{type: 'success' | 'error'; text: string} | null>(null);
   const [activeReceipt, setActiveReceipt] = useState<EmiCollection | null>(null);
   const [showAndroidGuide, setShowAndroidGuide] = useState(false);
-  const [syncing, setSyncing] = useState(false);
 
   // Search & filters
   const [emiSearch, setEmiSearch] = useState('');
   const [customerSearch, setCustomerSearch] = useState('');
-  const [reportTab, setReportTab] = useState<'daily' | 'monthly' | 'employee'>('daily');
+  const [reportTab, setReportTab] = useState<'daily' | 'monthly' | 'yearly' | 'employee'>('daily');
   const [reportDate, setReportDate] = useState<string>(todayIso());
   const [reportMonth, setReportMonth] = useState<string>(todayIso().slice(0, 7));
+  const [reportYear, setReportYear] = useState<string>(todayIso().slice(0, 4));
+  const [selectedDailyAgentId, setSelectedDailyAgentId] = useState<string>('ALL');
+  const [customEmiByCustomerId, setCustomEmiByCustomerId] = useState<Record<string, string>>({});
 
   // Modals
   const [showCustomerModal, setShowCustomerModal] = useState(false);
+  const [customerToDelete, setCustomerToDelete] = useState<Customer | null>(null);
   const [showEmployeeModal, setShowEmployeeModal] = useState(false);
+  const [showAdminCredsModal, setShowAdminCredsModal] = useState(false);
   const [editingEmployee, setEditingEmployee] = useState<Employee | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  // Admin credential update form
+  const [adminCurrPass, setAdminCurrPass] = useState('');
+  const [adminNewName, setAdminNewName] = useState('');
+  const [adminNewLoginId, setAdminNewLoginId] = useState('');
+  const [adminNewPass, setAdminNewPass] = useState('');
 
   // Customer form state
   const [custName, setCustName] = useState('');
@@ -90,8 +179,9 @@ export default function App() {
   const [custStartDate, setCustStartDate] = useState(todayIso());
   const [custAssignedEmpId, setCustAssignedEmpId] = useState('');
 
-  // Employee form state
+  // Employee invite/form state (Admin only)
   const [empName, setEmpName] = useState('');
+  const [empInvitedEmail, setEmpInvitedEmail] = useState('');
   const [empLoginId, setEmpLoginId] = useState('');
   const [empMobile, setEmpMobile] = useState('');
   const [empPassword, setEmpPassword] = useState('');
@@ -118,112 +208,199 @@ export default function App() {
     };
   }, []);
 
+  // Restore existing verified Firebase Google session on load/reload
   useEffect(() => {
-    fetch('/api/auth/status')
-      .then((r) => r.json())
-      .then((data) => setAuthStatus({adminConfigured: Boolean(data.adminConfigured), envManaged: Boolean(data.envManaged)}))
-      .catch(() => setAuthStatus({adminConfigured: true, envManaged: false}));
-  }, []);
-
-  const refreshPendingCount = useCallback(async () => {
-    const pending = await getPendingSyncItems();
-    setPendingCount(pending.customers.length + pending.collections.length);
-  }, []);
-
-  const loadWorkspaceData = useCallback(
-    async (authToken: string, authUser: AuthUser) => {
-      try {
-        const res = await fetch('/api/bootstrap', {
-          headers: {Authorization: `Bearer ${authToken}`},
-        });
-        if (!res.ok) throw new Error('Bootstrap failed');
-        const data = await res.json();
-        await cacheSnapshotLocally(data);
-        const merged = await loadLocalSnapshot();
-        setEmployees(merged.employees);
-        setCustomers(
-          authUser.role === 'ADMIN'
-            ? merged.customers
-            : merged.customers.filter((c) => c.assignedEmployeeId === authUser.id)
-        );
-        setCollections(
-          authUser.role === 'ADMIN'
-            ? merged.collections
-            : merged.collections.filter((p) => p.collectedByEmployeeId === authUser.id)
-        );
-        await refreshPendingCount();
-      } catch {
-        const local = await loadLocalSnapshot();
-        setEmployees(local.employees);
-        setCustomers(
-          authUser.role === 'ADMIN'
-            ? local.customers
-            : local.customers.filter((c) => c.assignedEmployeeId === authUser.id)
-        );
-        setCollections(
-          authUser.role === 'ADMIN'
-            ? local.collections
-            : local.collections.filter((p) => p.collectedByEmployeeId === authUser.id)
-        );
-        await refreshPendingCount();
+    const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
+      if (!fbUser) {
+        setUser(null);
+        setEmployees([]);
+        setCustomers([]);
+        setCollections([]);
+        setAuthReady(true);
+        return;
       }
-    },
-    [refreshPendingCount]
-  );
 
-  const handleAuthSuccess = (newToken: string, newUser: AuthUser) => {
-    setToken(newToken);
-    setUser(newUser);
-    setAuthStatus((prev) => (prev ? {...prev, adminConfigured: true} : {adminConfigured: true, envManaged: false}));
-    setActiveTab('dashboard');
-    loadWorkspaceData(newToken, newUser);
-  };
+      if (userRef.current?.uid === fbUser.uid) {
+        setAuthReady(true);
+        return;
+      }
 
-  const handleSignOut = () => {
-    setToken(null);
-    setUser(null);
-    setEmployees([]);
-    setCustomers([]);
-    setCollections([]);
-    setActiveReceipt(null);
-  };
+      const emailLower = (fbUser.email || '').trim().toLowerCase();
+      try {
+        if (fbUser.emailVerified && emailLower) {
+          const adminSnap = await getDoc(doc(db, 'admins', fbUser.uid));
+          if (adminSnap.exists()) {
+            const data = adminSnap.data();
+            if (data.loginId && data.passwordHash) {
+              setUser({
+                id: fbUser.uid,
+                uid: fbUser.uid,
+                adminUid: fbUser.uid,
+                role: 'ADMIN',
+                loginId: String(data.loginId),
+                name: String(data.name || fbUser.displayName || 'Admin'),
+                email: emailLower,
+              });
+              return;
+            }
+          }
 
-  const handleSyncNow = async () => {
-    if (!token || !user) return;
-    if (!isOnline) {
-      showMessage('error', t.offlineModeBanner);
-      return;
-    }
-    setSyncing(true);
-    try {
-      const pending = await getPendingSyncItems();
-      const res = await fetch('/api/sync', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify(pending),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Sync failed');
-      await cacheSnapshotLocally({
-        employees: data.employees,
-        customers: data.customers,
-        collections: data.collections,
-      });
-      setEmployees(data.employees);
-      setCustomers(data.customers);
-      setCollections(data.collections);
-      await refreshPendingCount();
-      showMessage(
-        'success',
-        `${t.syncSuccess} (+${data.mergedCustomers + data.mergedCollections}, ${data.skippedDuplicates} dup)`
+          const sessionSnap = await getDoc(doc(db, 'agentSessions', fbUser.uid));
+          if (sessionSnap.exists()) {
+            const sessionData = sessionSnap.data();
+            const empId = String(sessionData.employeeId || '');
+            if (empId) {
+              const empSnap = await getDoc(doc(db, 'employees', empId));
+              if (empSnap.exists()) {
+                const emp = normalizeEmployee(empSnap.data(), empSnap.id);
+                if (emp.isActive && emp.invitedEmail === emailLower) {
+                  setUser({
+                    id: emp.id,
+                    uid: fbUser.uid,
+                    adminUid: emp.adminUid,
+                    role: 'EMPLOYEE',
+                    loginId: emp.loginId,
+                    name: emp.fullName,
+                    email: emailLower,
+                  });
+                }
+              }
+            }
+          }
+        }
+      } catch {
+        // Leave on AuthScreen if session cannot be restored automatically
+      } finally {
+        setAuthReady(true);
+      }
+    });
+
+    return () => unsubscribe();
+  }, []);
+
+  // Live Cloud Firestore listeners scoped strictly by verified role and adminUid
+  useEffect(() => {
+    if (!authReady || !user) return;
+
+    const unsubscribers: Array<() => void> = [];
+
+    if (user.role === 'ADMIN') {
+      unsubscribers.push(
+        onSnapshot(
+          query(collection(db, 'employees'), where('adminUid', '==', user.uid)),
+          (snap) => {
+            const list = snap.docs
+              .map((d) => normalizeEmployee(d.data(), d.id))
+              .sort((a, b) => a.createdAt - b.createdAt);
+            setEmployees(list);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'employees')
+        )
       );
-    } catch (err) {
-      showMessage('error', err instanceof Error ? err.message : 'Sync failed');
+
+      unsubscribers.push(
+        onSnapshot(
+          query(collection(db, 'customers'), where('adminUid', '==', user.uid)),
+          (snap) => {
+            const list = snap.docs
+              .map((d) => normalizeCustomer(d.data(), d.id))
+              .sort((a, b) => b.createdAt - a.createdAt);
+            setCustomers(list);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'customers')
+        )
+      );
+
+      unsubscribers.push(
+        onSnapshot(
+          query(collection(db, 'collections'), where('adminUid', '==', user.uid)),
+          (snap) => {
+            const list = snap.docs
+              .map((d) => normalizeCollection(d.data(), d.id))
+              .sort((a, b) => b.collectedAtMillis - a.collectedAtMillis);
+            setCollections(list);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'collections')
+        )
+      );
+    } else {
+      unsubscribers.push(
+        onSnapshot(
+          doc(db, 'employees', user.id),
+          (snap) => {
+            if (!snap.exists()) {
+              void signOut(auth);
+              setUser(null);
+              return;
+            }
+            const emp = normalizeEmployee(snap.data(), snap.id);
+            if (!emp.isActive || emp.invitedEmail !== user.email) {
+              void signOut(auth);
+              setUser(null);
+              return;
+            }
+            setEmployees([emp]);
+          },
+          (err) => handleFirestoreError(err, OperationType.GET, `employees/${user.id}`)
+        )
+      );
+
+      const custQuery = query(
+        collection(db, 'customers'),
+        where('assignedEmployeeEmail', '==', user.email)
+      );
+      unsubscribers.push(
+        onSnapshot(
+          custQuery,
+          (snap) => {
+            const list = snap.docs
+              .map((d) => normalizeCustomer(d.data(), d.id))
+              .filter((c) => c.adminUid === user.adminUid)
+              .sort((a, b) => b.createdAt - a.createdAt);
+            setCustomers(list);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'customers')
+        )
+      );
+
+      const colQuery = query(
+        collection(db, 'collections'),
+        where('collectedByEmail', '==', user.email)
+      );
+      unsubscribers.push(
+        onSnapshot(
+          colQuery,
+          (snap) => {
+            const list = snap.docs
+              .map((d) => normalizeCollection(d.data(), d.id))
+              .filter((c) => c.adminUid === user.adminUid)
+              .sort((a, b) => b.collectedAtMillis - a.collectedAtMillis);
+            setCollections(list);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'collections')
+        )
+      );
+    }
+
+    return () => {
+      for (const unsub of unsubscribers) unsub();
+    };
+  }, [authReady, user]);
+
+  const handleAuthSuccess = (newUser: AuthUser) => {
+    setUser(newUser);
+    setActiveTab('dashboard');
+  };
+
+  const handleSignOut = async () => {
+    try {
+      await signOut(auth);
     } finally {
-      setSyncing(false);
+      setUser(null);
+      setEmployees([]);
+      setCustomers([]);
+      setCollections([]);
+      setActiveReceipt(null);
     }
   };
 
@@ -264,26 +441,37 @@ export default function App() {
   }, [collections, today]);
 
   const openAddCustomerModal = () => {
+    const activeEmps = employees.filter((e) => e.isActive);
     setCustName('');
     setCustMobile('');
     setCustAddress('');
     setCustLoanAmount('');
     setCustDailyEmi('');
     setCustStartDate(todayIso());
-    setCustAssignedEmpId(user?.role === 'EMPLOYEE' ? user.id : employees[0]?.id || '');
+    setCustAssignedEmpId(user?.role === 'EMPLOYEE' ? user.id : activeEmps[0]?.id || employees[0]?.id || '');
     setShowCustomerModal(true);
   };
 
   const handleSaveCustomer = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!token || !user) return;
+    if (!user) return;
+    const cleanName = custName.trim();
     const cleanMobile = custMobile.replace(/\D/g, '');
+    const cleanAddress = custAddress.trim();
     const loan = Number(custLoanAmount);
     const emi = Number(custDailyEmi);
     const targetEmpId = user.role === 'EMPLOYEE' ? user.id : custAssignedEmpId;
 
+    if (cleanName.length < 2 || cleanName.length > 120) {
+      showMessage('error', lang === 'en' ? 'Customer name must be 2–120 characters' : 'ग्राहक नाम 2–120 अक्षरों का होना चाहिए');
+      return;
+    }
     if (cleanMobile.length !== 10) {
       showMessage('error', lang === 'en' ? 'Enter a valid 10-digit mobile number' : 'सही 10 अंकों का मोबाइल नंबर दर्ज करें');
+      return;
+    }
+    if (cleanAddress.length < 2 || cleanAddress.length > 240) {
+      showMessage('error', lang === 'en' ? 'Address must be 2–240 characters' : 'पता 2–240 अक्षरों का होना चाहिए');
       return;
     }
     if (!Number.isFinite(loan) || loan <= 0 || !Number.isFinite(emi) || emi <= 0 || emi > loan) {
@@ -291,142 +479,210 @@ export default function App() {
       return;
     }
     if (!targetEmpId) {
-      showMessage('error', lang === 'en' ? 'Add an employee first before assigning a customer' : 'ग्राहक जोड़ने से पहले कम से कम एक कर्मचारी जोड़ें');
+      showMessage('error', lang === 'en' ? 'Invite an agent first before assigning a customer' : 'ग्राहक जोड़ने से पहले कम से कम एक एजेंट आमंत्रित करें');
       return;
     }
 
-    if (isOnline) {
-      try {
-        const res = await fetch('/api/customers', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({
-            fullName: custName,
-            mobileNumber: cleanMobile,
-            address: custAddress,
-            loanAmount: loan,
-            dailyEmiAmount: emi,
-            loanStartDate: custStartDate,
-            assignedEmployeeId: targetEmpId,
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Failed to add customer');
-        await saveCustomerOffline({...data.customer, pendingSync: false});
-        setCustomers((prev) => [...prev, data.customer]);
-        setShowCustomerModal(false);
-        showMessage('success', lang === 'en' ? 'Customer loan added' : 'ग्राहक ऋण जोड़ा गया');
-        return;
-      } catch (err) {
-        if (navigator.onLine) {
-          showMessage('error', err instanceof Error ? err.message : 'Failed to save customer');
-          return;
-        }
-      }
+    const assignedEmp = employees.find((emp) => emp.id === targetEmpId);
+    const assignedEmployeeName = assignedEmp?.fullName || user.name;
+    const assignedEmployeeEmail = (assignedEmp?.invitedEmail || user.email).toLowerCase();
+
+    if (!assignedEmployeeEmail) {
+      showMessage('error', lang === 'en' ? 'Assigned agent must have a valid Gmail address' : 'एजेंट का सही Gmail होना आवश्यक है');
+      return;
     }
 
-    // Offline fallback saved to IndexedDB queue
-    const assignedEmp = employees.find((emp) => emp.id === targetEmpId);
-    const offlineCust: Customer = {
-      id: crypto.randomUUID(),
-      syncId: crypto.randomUUID(),
-      fullName: custName.trim(),
-      mobileNumber: cleanMobile,
-      address: custAddress.trim(),
-      loanAmount: loan,
-      dailyEmiAmount: emi,
-      loanStartDate: custStartDate,
-      remainingBalance: loan,
-      assignedEmployeeId: targetEmpId,
-      assignedEmployeeSyncId: assignedEmp?.syncId || user.syncId,
-      assignedEmployeeName: assignedEmp?.fullName || user.name,
-      isClosed: false,
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-      pendingSync: true,
-    };
-    await saveCustomerOffline(offlineCust);
-    setCustomers((prev) => [...prev, offlineCust]);
-    await refreshPendingCount();
-    setShowCustomerModal(false);
-    showMessage('success', lang === 'en' ? 'Customer saved offline (queued for sync)' : 'ग्राहक ऑफ़लाइन सहेजा गया');
+    setSubmitting(true);
+    const customerId = crypto.randomUUID();
+    const path = `customers/${customerId}`;
+    try {
+      await setDoc(doc(db, 'customers', customerId), {
+        id: customerId,
+        adminUid: user.adminUid,
+        fullName: cleanName,
+        mobileNumber: cleanMobile,
+        address: cleanAddress,
+        loanAmount: Number(loan.toFixed(2)),
+        dailyEmiAmount: Number(emi.toFixed(2)),
+        loanStartDate: custStartDate,
+        remainingBalance: Number(loan.toFixed(2)),
+        assignedEmployeeId: targetEmpId,
+        assignedEmployeeName,
+        assignedEmployeeEmail,
+        isClosed: false,
+        lastCollectionDate: '',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      setShowCustomerModal(false);
+      showMessage('success', lang === 'en' ? 'Customer loan saved online' : 'ग्राहक ऋण ऑनलाइन सहेजा गया');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, path);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
-  const handleCollectEmi = async (customer: Customer) => {
-    if (!token || !user) return;
+  const commitEmiCollection = async (customer: Customer, finalAmount: number): Promise<EmiCollection> => {
+    if (!user) throw new Error('UNAUTHENTICATED');
+
+    const colDate = todayIso();
+    const colTime = nowTimeStr();
+    const collectionId = `${customer.id}_${colDate}`;
+
+    const collectedByEmployeeId = user.role === 'EMPLOYEE' ? user.id : customer.assignedEmployeeId;
+    const collectedByEmployeeName =
+      user.role === 'EMPLOYEE' ? user.name : `${user.name} (Admin)`;
+    const collectedByEmail = user.email.toLowerCase();
+
+    const receiptNumber = `FP-${colDate.replace(/-/g, '')}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+    const collectedAtIso = new Date().toISOString();
+    const collectedAtMillis = Date.now();
+
+    return runTransaction(db, async (tx) => {
+      const custRef = doc(db, 'customers', customer.id);
+      const colRef = doc(db, 'collections', collectionId);
+
+      const custSnap = await tx.get(custRef);
+      const colSnap = await tx.get(colRef);
+
+      if (colSnap.exists()) {
+        throw new Error('DUPLICATE_EMI_TODAY');
+      }
+      if (!custSnap.exists()) {
+        throw new Error('CUSTOMER_NOT_FOUND');
+      }
+
+      const fresh = normalizeCustomer(custSnap.data(), custSnap.id);
+      if (fresh.isClosed || fresh.remainingBalance <= 0) {
+        throw new Error('LOAN_ALREADY_CLOSED');
+      }
+      if (finalAmount > fresh.remainingBalance) {
+        throw new Error('INVALID_CUSTOM_AMOUNT');
+      }
+
+      const previousBalance = Number(fresh.remainingBalance.toFixed(2));
+      const remainingBalanceAfter = Math.max(0, Number((previousBalance - finalAmount).toFixed(2)));
+      const isClosed = remainingBalanceAfter <= 0;
+
+      const payload: Omit<EmiCollection, 'createdAt'> = {
+        id: collectionId,
+        adminUid: fresh.adminUid,
+        receiptNumber,
+        customerId: fresh.id,
+        customerName: fresh.fullName,
+        customerMobile: fresh.mobileNumber,
+        collectedByEmployeeId,
+        collectedByEmployeeName,
+        collectedByEmail,
+        amountCollected: finalAmount,
+        previousBalance,
+        remainingBalanceAfter,
+        collectionDate: colDate,
+        collectionTime: colTime,
+        collectedAtIso,
+        collectedAtMillis,
+      };
+
+      tx.set(colRef, {
+        ...payload,
+        createdAt: serverTimestamp(),
+      });
+
+      tx.update(custRef, {
+        remainingBalance: remainingBalanceAfter,
+        isClosed,
+        lastCollectionDate: colDate,
+        updatedAt: serverTimestamp(),
+      });
+
+      return payload;
+    });
+  };
+
+  const handleCollectEmi = async (customer: Customer, customAmountInput?: string) => {
+    if (!user) return;
     if (paidTodayByCustomerId.has(customer.id)) {
       showMessage('error', t.duplicateEmiError);
       return;
     }
 
-    const colDate = todayIso();
-    const colTime = nowTimeStr();
+    const defaultDue = Math.min(customer.dailyEmiAmount, customer.remainingBalance);
+    const parsedAmount =
+      customAmountInput !== undefined && customAmountInput.trim() !== ''
+        ? Number(customAmountInput)
+        : defaultDue;
 
-    if (isOnline) {
-      try {
-        const res = await fetch('/api/collections', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({
-            customerId: customer.id,
-            collectionDate: colDate,
-            collectionTime: colTime,
-          }),
-        });
-        const data = await res.json();
-        if (res.status === 409) {
-          showMessage('error', t.duplicateEmiError);
-          if (data.existingReceipt) setActiveReceipt(data.existingReceipt);
-          return;
-        }
-        if (!res.ok) throw new Error(data.error || 'Collection failed');
-
-        const nextCollections = [data.collection, ...collections];
-        const nextCustomers = customers.map((c) => (c.id === data.customer.id ? data.customer : c));
-        setCollections(nextCollections);
-        setCustomers(nextCustomers);
-        await cacheSnapshotLocally({employees, customers: nextCustomers, collections: nextCollections});
-        setActiveReceipt(data.collection);
-        return;
-      } catch (err) {
-        if (navigator.onLine) {
-          showMessage('error', err instanceof Error ? err.message : 'Collection failed');
-          return;
-        }
-      }
+    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0 || parsedAmount > customer.remainingBalance) {
+      showMessage('error', t.invalidCustomAmount);
+      return;
     }
 
-    // Offline collection inside IndexedDB
+    const finalAmount = Number(parsedAmount.toFixed(2));
+    const colDate = todayIso();
+
     try {
-      const result = await collectEmiOffline(
-        customer,
-        user.role === 'EMPLOYEE' ? user.id : customer.assignedEmployeeId,
-        user.role === 'EMPLOYEE' ? user.syncId : customer.assignedEmployeeSyncId,
-        user.role === 'EMPLOYEE' ? user.name : `${user.name} (Admin)`,
-        colDate,
-        colTime
-      );
-      setCollections((prev) => [result.collection, ...prev]);
-      setCustomers((prev) => prev.map((c) => (c.id === result.customer.id ? result.customer : c)));
-      await refreshPendingCount();
-      setActiveReceipt(result.collection);
+      const createdReceipt = await commitEmiCollection(customer, finalAmount);
+      setCustomEmiByCustomerId((prev) => {
+        const copy = {...prev};
+        delete copy[customer.id];
+        return copy;
+      });
+      setActiveReceipt(createdReceipt);
     } catch (err) {
-      showMessage(
-        'error',
-        err instanceof Error && err.message === 'DUPLICATE_EMI_TODAY' ? t.duplicateEmiError : 'Offline collection failed'
-      );
+      if (err instanceof Error && err.message === 'DUPLICATE_EMI_TODAY') {
+        showMessage('error', t.duplicateEmiError);
+        return;
+      }
+      if (err instanceof Error && err.message === 'INVALID_CUSTOM_AMOUNT') {
+        showMessage('error', t.invalidCustomAmount);
+        return;
+      }
+      if (err instanceof Error && err.message === 'LOAN_ALREADY_CLOSED') {
+        showMessage('error', t.loanClosed);
+        return;
+      }
+      handleFirestoreError(err, OperationType.WRITE, `collections/${customer.id}_${colDate}`);
+    }
+  };
+
+  const handleDeleteCustomerDirectly = async (customer: Customer) => {
+    if (!user) return;
+    setSubmitting(true);
+    try {
+      await deleteDoc(doc(db, 'customers', customer.id));
+      setCustomerToDelete(null);
+      showMessage('success', t.customerRemovedSuccess);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `customers/${customer.id}`);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleSettleAndDeleteCustomer = async (customer: Customer) => {
+    if (!user) return;
+    setSubmitting(true);
+    try {
+      let receipt: EmiCollection | null = null;
+      if (!customer.isClosed && customer.remainingBalance > 0 && !paidTodayByCustomerId.has(customer.id)) {
+        receipt = await commitEmiCollection(customer, Number(customer.remainingBalance.toFixed(2)));
+      }
+      await deleteDoc(doc(db, 'customers', customer.id));
+      setCustomerToDelete(null);
+      if (receipt) setActiveReceipt(receipt);
+      showMessage('success', t.customerRemovedSuccess);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `customers/${customer.id}`);
+    } finally {
+      setSubmitting(false);
     }
   };
 
   const openAddEmployeeModal = () => {
     setEditingEmployee(null);
     setEmpName('');
+    setEmpInvitedEmail('');
     setEmpLoginId('');
     setEmpMobile('');
     setEmpPassword('');
@@ -437,6 +693,7 @@ export default function App() {
   const openEditEmployeeModal = (emp: Employee) => {
     setEditingEmployee(emp);
     setEmpName(emp.fullName);
+    setEmpInvitedEmail(emp.invitedEmail);
     setEmpLoginId(emp.loginId);
     setEmpMobile(emp.mobileNumber);
     setEmpPassword('');
@@ -446,57 +703,222 @@ export default function App() {
 
   const handleSaveEmployee = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!token) return;
+    if (!user || user.role !== 'ADMIN') return;
+
+    const cleanName = empName.trim();
+    const cleanEmail = empInvitedEmail.trim().toLowerCase();
+    const cleanLoginId = empLoginId.trim();
+    const cleanMobile = empMobile.replace(/\D/g, '');
+
+    if (cleanName.length < 2 || cleanName.length > 100) {
+      showMessage('error', lang === 'en' ? 'Agent name must be 2–100 characters' : 'एजेंट नाम 2–100 अक्षरों का होना चाहिए');
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail) || cleanEmail.length > 180) {
+      showMessage('error', lang === 'en' ? 'Enter a valid Gmail address for the agent' : 'एजेंट का सही Gmail पता दर्ज करें');
+      return;
+    }
+    if (cleanEmail === user.email.toLowerCase()) {
+      showMessage(
+        'error',
+        lang === 'en'
+          ? 'Your own Admin Gmail cannot be added as an Agent account.'
+          : 'आपका अपना एडमिन Gmail एजेंट खाते के रूप में नहीं जोड़ा जा सकता।'
+      );
+      return;
+    }
+    if (cleanLoginId.length < 3 || cleanLoginId.length > 64) {
+      showMessage('error', lang === 'en' ? 'Agent Login ID must be 3–64 characters' : 'एजेंट लॉगिन आईडी 3–64 अक्षरों की होनी चाहिए');
+      return;
+    }
+    if (cleanMobile.length !== 10) {
+      showMessage('error', lang === 'en' ? 'Enter a valid 10-digit mobile number' : 'सही 10 अंकों का मोबाइल नंबर दर्ज करें');
+      return;
+    }
+
+    const duplicateLogin = employees.find(
+      (item) =>
+        item.id !== editingEmployee?.id &&
+        item.loginId.trim().toLowerCase() === cleanLoginId.toLowerCase()
+    );
+    if (duplicateLogin) {
+      showMessage('error', lang === 'en' ? 'This Agent Login ID is already assigned' : 'यह एजेंट लॉगिन आईडी पहले से उपयोग में है');
+      return;
+    }
+
+    if (!editingEmployee && empPassword.length < 6) {
+      showMessage('error', lang === 'en' ? 'Password must be at least 6 characters' : 'पासवर्ड कम से कम 6 अक्षरों का होना चाहिए');
+      return;
+    }
+    if (editingEmployee && empPassword.length > 0 && empPassword.length < 6) {
+      showMessage('error', lang === 'en' ? 'New password must be at least 6 characters' : 'नया पासवर्ड कम से कम 6 अक्षरों का होना चाहिए');
+      return;
+    }
+
+    setSubmitting(true);
     try {
-      const url = editingEmployee ? `/api/employees/${editingEmployee.id}` : '/api/employees';
-      const method = editingEmployee ? 'PUT' : 'POST';
-      const res = await fetch(url, {
-        method,
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          fullName: empName,
-          loginId: empLoginId,
-          mobileNumber: empMobile,
-          password: empPassword,
-          isActive: empActive,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to save employee');
+      const passwordHash =
+        empPassword.length >= 6
+          ? await hashPassword(empPassword)
+          : editingEmployee?.passwordHash || '';
 
       if (editingEmployee) {
-        setEmployees((prev) => prev.map((item) => (item.id === data.employee.id ? data.employee : item)));
-        setCustomers((prev) =>
-          prev.map((c) =>
-            c.assignedEmployeeId === data.employee.id ? {...c, assignedEmployeeName: data.employee.fullName} : c
-          )
-        );
+        const empRef = doc(db, 'employees', editingEmployee.id);
+        await updateDoc(empRef, {
+          fullName: cleanName,
+          loginId: cleanLoginId,
+          mobileNumber: cleanMobile,
+          invitedEmail: cleanEmail,
+          passwordHash,
+          isActive: empActive,
+          updatedAt: serverTimestamp(),
+        });
+
+        if (
+          cleanName !== editingEmployee.fullName ||
+          cleanEmail !== editingEmployee.invitedEmail
+        ) {
+          const affectedCustomers = customers.filter(
+            (c) => c.assignedEmployeeId === editingEmployee.id
+          );
+          if (affectedCustomers.length > 0) {
+            const batch = writeBatch(db);
+            for (const c of affectedCustomers) {
+              batch.update(doc(db, 'customers', c.id), {
+                assignedEmployeeName: cleanName,
+                assignedEmployeeEmail: cleanEmail,
+                updatedAt: serverTimestamp(),
+              });
+            }
+            await batch.commit();
+          }
+        }
       } else {
-        setEmployees((prev) => [...prev, data.employee]);
+        const empId = crypto.randomUUID();
+        await setDoc(doc(db, 'employees', empId), {
+          id: empId,
+          adminUid: user.uid,
+          fullName: cleanName,
+          loginId: cleanLoginId,
+          mobileNumber: cleanMobile,
+          invitedEmail: cleanEmail,
+          passwordHash,
+          isActive: true,
+          createdByUid: user.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
       }
+
       setShowEmployeeModal(false);
-      showMessage('success', lang === 'en' ? 'Employee saved' : 'कर्मचारी सहेजा गया');
+      showMessage(
+        'success',
+        lang === 'en' ? 'Agent invite & credentials saved online' : 'एजेंट आमंत्रण व लॉगिन विवरण सहेजे गए'
+      );
     } catch (err) {
-      showMessage('error', err instanceof Error ? err.message : 'Employee save failed');
+      handleFirestoreError(
+        err,
+        editingEmployee ? OperationType.UPDATE : OperationType.CREATE,
+        editingEmployee ? `employees/${editingEmployee.id}` : 'employees'
+      );
+    } finally {
+      setSubmitting(false);
     }
   };
 
   const handleRemoveEmployee = async (employeeId: string) => {
-    if (!token) return;
+    if (!user || user.role !== 'ADMIN') return;
+    const assignedCount = customers.filter((c) => c.assignedEmployeeId === employeeId).length;
+    if (assignedCount > 0) {
+      showMessage(
+        'error',
+        lang === 'en'
+          ? `Cannot remove agent with ${assignedCount} assigned customers. Deactivate instead.`
+          : `इस एजेंट के पास ${assignedCount} ग्राहक हैं। हटाने के बजाय निष्क्रिय करें।`
+      );
+      return;
+    }
+
     try {
-      const res = await fetch(`/api/employees/${employeeId}`, {
-        method: 'DELETE',
-        headers: {Authorization: `Bearer ${token}`},
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Cannot remove employee');
-      setEmployees((prev) => prev.filter((e) => e.id !== employeeId));
-      showMessage('success', lang === 'en' ? 'Employee removed' : 'कर्मचारी हटाया गया');
+      await deleteDoc(doc(db, 'employees', employeeId));
+      const sessSnap = await getDocs(
+        query(
+          collection(db, 'agentSessions'),
+          where('adminUid', '==', user.uid),
+          where('employeeId', '==', employeeId)
+        )
+      );
+      for (const s of sessSnap.docs) {
+        await deleteDoc(doc(db, 'agentSessions', s.id));
+      }
+      showMessage('success', lang === 'en' ? 'Agent removed' : 'एजेंट हटाया गया');
     } catch (err) {
-      showMessage('error', err instanceof Error ? err.message : 'Failed to remove employee');
+      handleFirestoreError(err, OperationType.DELETE, `employees/${employeeId}`);
+    }
+  };
+
+  const openAdminCredsModal = () => {
+    setAdminCurrPass('');
+    setAdminNewName(user?.name || '');
+    setAdminNewLoginId(user?.loginId || '');
+    setAdminNewPass('');
+    setShowAdminCredsModal(true);
+  };
+
+  const handleSaveAdminCredentials = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || user.role !== 'ADMIN') return;
+
+    const cleanName = adminNewName.trim();
+    const cleanLoginId = adminNewLoginId.trim();
+    if (cleanName.length < 1 || cleanName.length > 100) {
+      showMessage('error', lang === 'en' ? 'Enter a valid Admin name' : 'सही एडमिन नाम दर्ज करें');
+      return;
+    }
+    if (cleanLoginId.length < 3 || cleanLoginId.length > 64) {
+      showMessage('error', lang === 'en' ? 'Login ID must be 3–64 characters' : 'लॉगिन आईडी 3–64 अक्षरों की होनी चाहिए');
+      return;
+    }
+    if (adminNewPass.length > 0 && adminNewPass.length < 6) {
+      showMessage('error', lang === 'en' ? 'New password must be at least 6 characters' : 'नया पासवर्ड कम से कम 6 अक्षरों का होना चाहिए');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const adminRef = doc(db, 'admins', user.uid);
+      const snap = await getDoc(adminRef);
+      if (!snap.exists()) throw new Error('Admin record not found');
+      const existing = snap.data() as {passwordHash?: string};
+      if (existing.passwordHash) {
+        const ok = await verifyPassword(adminCurrPass, existing.passwordHash);
+        if (!ok) {
+          showMessage('error', lang === 'en' ? 'Current password is incorrect' : 'वर्तमान पासवर्ड गलत है');
+          return;
+        }
+      }
+
+      const nextHash =
+        adminNewPass.length >= 6
+          ? await hashPassword(adminNewPass)
+          : existing.passwordHash || (await hashPassword(adminCurrPass));
+
+      await updateDoc(adminRef, {
+        name: cleanName,
+        loginId: cleanLoginId,
+        passwordHash: nextHash,
+        updatedAt: serverTimestamp(),
+      });
+
+      setUser((prev) =>
+        prev ? {...prev, name: cleanName, loginId: cleanLoginId} : prev
+      );
+      setShowAdminCredsModal(false);
+      showMessage('success', t.credentialsUpdated);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `admins/${user.uid}`);
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -514,15 +936,51 @@ export default function App() {
   const filteredCustomers = useMemo(() => {
     const q = customerSearch.trim().toLowerCase();
     return customers.filter(
-      (c) => !q || c.fullName.toLowerCase().includes(q) || c.mobileNumber.includes(q) || c.address.toLowerCase().includes(q)
+      (c) =>
+        !q ||
+        c.fullName.toLowerCase().includes(q) ||
+        c.mobileNumber.includes(q) ||
+        c.address.toLowerCase().includes(q)
     );
   }, [customers, customerSearch]);
 
   const reportCollections = useMemo(() => {
-    if (reportTab === 'daily') return collections.filter((c) => c.collectionDate === reportDate);
+    if (reportTab === 'daily') {
+      return collections.filter(
+        (c) =>
+          c.collectionDate === reportDate &&
+          (selectedDailyAgentId === 'ALL' || c.collectedByEmployeeId === selectedDailyAgentId)
+      );
+    }
     if (reportTab === 'monthly') return collections.filter((c) => c.collectionDate.startsWith(reportMonth));
+    if (reportTab === 'yearly') return collections.filter((c) => c.collectionDate.startsWith(`${reportYear}-`));
     return collections;
-  }, [collections, reportTab, reportDate, reportMonth]);
+  }, [collections, reportTab, reportDate, reportMonth, reportYear, selectedDailyAgentId]);
+
+  const dailyAgentBreakdown = useMemo(() => {
+    const dayCols = collections.filter((c) => c.collectionDate === reportDate);
+    return employees.map((emp) => {
+      const empDayCols = dayCols.filter((c) => c.collectedByEmployeeId === emp.id);
+      return {
+        employee: emp,
+        count: empDayCols.length,
+        total: empDayCols.reduce((sum, c) => sum + c.amountCollected, 0),
+      };
+    });
+  }, [collections, employees, reportDate]);
+
+  const yearlyMonthlyBreakdown = useMemo(() => {
+    const yearCols = collections.filter((c) => c.collectionDate.startsWith(`${reportYear}-`));
+    const byMonth = new Map<string, {month: string; count: number; total: number}>();
+    for (const c of yearCols) {
+      const m = c.collectionDate.slice(0, 7);
+      const prev = byMonth.get(m) || {month: m, count: 0, total: 0};
+      prev.count += 1;
+      prev.total += c.amountCollected;
+      byMonth.set(m, prev);
+    }
+    return Array.from(byMonth.values()).sort((a, b) => b.month.localeCompare(a.month));
+  }, [collections, reportYear]);
 
   const employeeStats = useMemo(() => {
     return employees.map((emp) => {
@@ -546,7 +1004,7 @@ export default function App() {
     });
   }, [employees, collections, customers, today, currentMonth]);
 
-  if (!authStatus) {
+  if (!authReady) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center">
         <div className="text-sm font-medium text-slate-600">Loading FAST PURSE...</div>
@@ -554,16 +1012,13 @@ export default function App() {
     );
   }
 
-  if (!user || !token) {
+  if (!user) {
     return (
       <>
         <AuthScreen
-          adminConfigured={authStatus.adminConfigured}
-          envManaged={authStatus.envManaged}
           lang={lang}
           onToggleLanguage={() => setLang((prev) => (prev === 'en' ? 'hi' : 'en'))}
           onOpenAndroidGuide={() => setShowAndroidGuide(true)}
-          onAdminStateChanged={(next) => setAuthStatus(next)}
           onAuthSuccess={handleAuthSuccess}
         />
         {showAndroidGuide && <AndroidGuideModal lang={lang} onClose={() => setShowAndroidGuide(false)} />}
@@ -588,9 +1043,10 @@ export default function App() {
       <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 bg-white border-r border-slate-200 z-30">
         <div className="px-6 py-5 border-b border-slate-200">
           <div className="font-display text-xl font-extrabold tracking-tight text-emerald-900">{t.appName}</div>
-          <p className="mt-1 text-xs text-slate-500 truncate">
+          <p className="mt-1 text-xs font-semibold text-slate-800 truncate">
             {user.name} · {user.role === 'ADMIN' ? t.adminLogin : t.employeeLogin}
           </p>
+          <p className="mt-0.5 text-[11px] font-mono text-slate-500 truncate">{user.email}</p>
         </div>
 
         <nav className="flex-1 px-3 py-4 space-y-1">
@@ -613,6 +1069,20 @@ export default function App() {
         </nav>
 
         <div className="p-4 border-t border-slate-200 space-y-2.5">
+          <div className="flex items-center gap-2 rounded-xl bg-emerald-50 border border-emerald-200/70 px-3 py-2 text-xs text-emerald-900">
+            <MailCheck className="w-4 h-4 text-emerald-800 shrink-0" />
+            <span className="truncate font-medium">{t.onlineCloudBadge}</span>
+          </div>
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={openAdminCredsModal}
+              className="w-full flex items-center justify-center gap-2 min-h-[42px] rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+            >
+              <KeyRound className="w-4 h-4 text-emerald-800" />
+              {t.adminSettings}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setShowAndroidGuide(true)}
@@ -634,7 +1104,6 @@ export default function App() {
 
       {/* Main Content Area */}
       <div className="flex-1 lg:pl-64 flex flex-col min-h-screen pb-20 lg:pb-8">
-        {/* Top Bar (Strictly 1-row, clean actions) */}
         <header className="sticky top-0 z-20 bg-white/95 backdrop-blur-md border-b border-slate-200 px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <span className="lg:hidden font-display text-lg font-extrabold text-emerald-900 whitespace-nowrap shrink-0">
@@ -648,18 +1117,10 @@ export default function App() {
           <div className="flex items-center gap-2 shrink-0">
             <PWAInstallButton />
 
-            <button
-              type="button"
-              onClick={handleSyncNow}
-              disabled={syncing}
-              className="inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
-            >
-              <CloudUpload className="w-4 h-4 text-emerald-800" />
-              <span>{syncing ? '...' : t.syncBackup}</span>
-              {pendingCount > 0 && (
-                <span className="font-mono text-[11px] font-bold text-amber-700">({pendingCount})</span>
-              )}
-            </button>
+            <div className="hidden sm:inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-xl border border-emerald-200 bg-emerald-50 text-xs font-semibold text-emerald-900 whitespace-nowrap">
+              <Cloud className="w-4 h-4 text-emerald-800" />
+              <span>{t.syncBackup}</span>
+            </div>
 
             <button
               type="button"
@@ -669,6 +1130,17 @@ export default function App() {
               <Globe className="w-4 h-4 text-emerald-800" />
               <span>{lang === 'en' ? 'हिन्दी' : 'EN'}</span>
             </button>
+
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={openAdminCredsModal}
+                aria-label={t.adminSettings}
+                className="lg:hidden min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-slate-200 text-emerald-800"
+              >
+                <KeyRound className="w-4 h-4" />
+              </button>
+            )}
 
             <button
               type="button"
@@ -681,7 +1153,6 @@ export default function App() {
           </div>
         </header>
 
-        {/* Offline Banner */}
         {!isOnline && (
           <div className="bg-amber-50 border-b border-amber-200 px-4 sm:px-6 py-2.5 flex items-center gap-2 text-xs font-medium text-amber-900">
             <CloudOff className="w-4 h-4 shrink-0" />
@@ -689,7 +1160,6 @@ export default function App() {
           </div>
         )}
 
-        {/* Toast Feedback */}
         {toast && (
           <div className="px-4 sm:px-6 pt-4">
             <div
@@ -760,7 +1230,63 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Large Field-Ready Action Buttons */}
+              {/* Separate Agent-Wise Daily Collections (Admin) */}
+              {isAdmin && employeeStats.length > 0 && (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h2 className="font-display text-sm font-bold text-slate-700">{t.agentWiseSeparate}</h2>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setReportTab('daily');
+                        setReportDate(today);
+                        setSelectedDailyAgentId('ALL');
+                        setActiveTab('reports');
+                      }}
+                      className="text-xs font-semibold text-emerald-800 hover:underline whitespace-nowrap"
+                    >
+                      {t.dailyReport} →
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                    {employeeStats.map((st) => (
+                      <button
+                        key={st.employee.id}
+                        type="button"
+                        onClick={() => {
+                          setReportTab('daily');
+                          setReportDate(today);
+                          setSelectedDailyAgentId(st.employee.id);
+                          setActiveTab('reports');
+                        }}
+                        className="rounded-2xl bg-white border border-slate-200 p-4 text-left hover:border-emerald-300 transition-colors"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="font-display text-sm font-bold text-slate-900 truncate">
+                              {st.employee.fullName}
+                            </p>
+                            <p className="font-mono text-xs text-slate-500 truncate">
+                              {st.employee.loginId} · {st.customerCount} {t.customers}
+                            </p>
+                          </div>
+                          <span className="font-mono text-base font-bold text-emerald-800 tabular-nums shrink-0">
+                            {formatINR(st.todayTotal)}
+                          </span>
+                        </div>
+                        <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
+                          <span>{t.todaysCollection}</span>
+                          <span className="font-mono tabular-nums">
+                            {t.totalOutstanding}: {formatINR(st.outstanding)}
+                          </span>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Quick Actions */}
               <div className="space-y-3">
                 <h2 className="font-display text-sm font-bold text-slate-700">{t.quickActions}</h2>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
@@ -881,6 +1407,12 @@ export default function App() {
                   {emiCustomers.map((cust) => {
                     const existingReceipt = paidTodayByCustomerId.get(cust.id);
                     const dueToday = Math.min(cust.dailyEmiAmount, cust.remainingBalance);
+                    const rawInput = customEmiByCustomerId[cust.id] ?? String(dueToday);
+                    const numericInput = Number(rawInput);
+                    const isValidCustom =
+                      Number.isFinite(numericInput) &&
+                      numericInput > 0 &&
+                      numericInput <= cust.remainingBalance;
 
                     return (
                       <div key={cust.id} className="rounded-2xl bg-white border border-slate-200 p-5 flex flex-col justify-between gap-4">
@@ -898,7 +1430,7 @@ export default function App() {
 
                         <div className="grid grid-cols-2 gap-3 py-3 border-y border-slate-100">
                           <div>
-                            <p className="text-xs text-slate-500">{t.dailyEmi}</p>
+                            <p className="text-xs text-slate-500">{t.scheduledEmi}</p>
                             <p className="font-mono text-lg font-bold text-emerald-800 tabular-nums">
                               {formatINR(dueToday)}
                             </p>
@@ -920,13 +1452,35 @@ export default function App() {
                             {t.collectedToday} · {t.viewTodayReceipt}
                           </button>
                         ) : (
-                          <button
-                            type="button"
-                            onClick={() => handleCollectEmi(cust)}
-                            className="w-full min-h-[50px] rounded-xl bg-emerald-800 text-white text-sm font-bold hover:bg-emerald-900 transition-colors"
-                          >
-                            {t.collectNow} ({formatINR(dueToday)})
-                          </button>
+                          <div className="space-y-2.5">
+                            <div>
+                              <label className="block text-xs font-medium text-slate-600 mb-1">
+                                {t.customEmiAmount}
+                              </label>
+                              <input
+                                type="number"
+                                inputMode="decimal"
+                                min={1}
+                                max={cust.remainingBalance}
+                                step="any"
+                                value={rawInput}
+                                onChange={(e) =>
+                                  setCustomEmiByCustomerId((prev) => ({
+                                    ...prev,
+                                    [cust.id]: e.target.value,
+                                  }))
+                                }
+                                className="w-full min-h-[46px] rounded-xl border border-slate-200 bg-slate-50 px-3.5 font-mono text-base font-bold text-slate-900 tabular-nums focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                              />
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleCollectEmi(cust, rawInput)}
+                              className="w-full min-h-[50px] rounded-xl bg-emerald-800 text-white text-sm font-bold hover:bg-emerald-900 transition-colors"
+                            >
+                              {t.collectNow} ({isValidCustom ? formatINR(numericInput) : formatINR(dueToday)})
+                            </button>
+                          </div>
                         )}
                       </div>
                     );
@@ -967,7 +1521,7 @@ export default function App() {
                 </div>
               ) : (
                 <div className="rounded-2xl bg-white border border-slate-200 overflow-x-auto">
-                  <table className="w-full text-left border-collapse min-w-[760px]">
+                  <table className="w-full text-left border-collapse min-w-[820px]">
                     <thead>
                       <tr className="border-b border-slate-200 text-xs font-semibold text-slate-500 bg-slate-50/70">
                         <th className="py-3.5 px-4">{t.customerName}</th>
@@ -977,6 +1531,7 @@ export default function App() {
                         <th className="py-3.5 px-4 text-right">{t.dailyEmi}</th>
                         <th className="py-3.5 px-4 text-right">{t.remainingBalance}</th>
                         <th className="py-3.5 px-4">{t.assignedEmployee}</th>
+                        <th className="py-3.5 px-4 text-right">{t.removeCustomer}</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 text-sm">
@@ -998,6 +1553,17 @@ export default function App() {
                             {cust.isClosed ? t.closed : formatINR(cust.remainingBalance)}
                           </td>
                           <td className="py-3.5 px-4 text-slate-700">{cust.assignedEmployeeName}</td>
+                          <td className="py-3.5 px-4 text-right">
+                            <button
+                              type="button"
+                              onClick={() => setCustomerToDelete(cust)}
+                              aria-label={`${t.removeCustomer} ${cust.fullName}`}
+                              className="inline-flex items-center gap-1.5 min-h-[38px] px-3 rounded-lg border border-red-200 bg-red-50 text-xs font-semibold text-red-700 hover:bg-red-100 whitespace-nowrap"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>{t.removeCustomer}</span>
+                            </button>
+                          </td>
                         </tr>
                       ))}
                     </tbody>
@@ -1011,7 +1577,7 @@ export default function App() {
           {activeTab === 'reports' && (
             <div className="space-y-5">
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-                <div className="inline-flex p-1 rounded-xl bg-slate-200/70 self-start">
+                <div className="inline-flex flex-wrap p-1 rounded-xl bg-slate-200/70 self-start">
                   <button
                     type="button"
                     onClick={() => setReportTab('daily')}
@@ -1030,6 +1596,15 @@ export default function App() {
                   >
                     {t.monthlyReport}
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setReportTab('yearly')}
+                    className={`px-3.5 min-h-[40px] rounded-lg text-xs font-semibold whitespace-nowrap transition-colors ${
+                      reportTab === 'yearly' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+                    }`}
+                  >
+                    {t.yearlyReport}
+                  </button>
                   {isAdmin && (
                     <button
                       type="button"
@@ -1045,12 +1620,28 @@ export default function App() {
 
                 <div className="flex flex-wrap items-center gap-2.5">
                   {reportTab === 'daily' && (
-                    <input
-                      type="date"
-                      value={reportDate}
-                      onChange={(e) => setReportDate(e.target.value)}
-                      className="min-h-[42px] rounded-xl border border-slate-200 bg-white px-3 text-xs font-mono text-slate-800"
-                    />
+                    <>
+                      <input
+                        type="date"
+                        value={reportDate}
+                        onChange={(e) => setReportDate(e.target.value)}
+                        className="min-h-[42px] rounded-xl border border-slate-200 bg-white px-3 text-xs font-mono text-slate-800"
+                      />
+                      {isAdmin && (
+                        <select
+                          value={selectedDailyAgentId}
+                          onChange={(e) => setSelectedDailyAgentId(e.target.value)}
+                          className="min-h-[42px] rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-800"
+                        >
+                          <option value="ALL">{t.allAgents}</option>
+                          {employees.map((emp) => (
+                            <option key={emp.id} value={emp.id}>
+                              {emp.fullName}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </>
                   )}
                   {reportTab === 'monthly' && (
                     <input
@@ -1060,20 +1651,37 @@ export default function App() {
                       className="min-h-[42px] rounded-xl border border-slate-200 bg-white px-3 text-xs font-mono text-slate-800"
                     />
                   )}
+                  {reportTab === 'yearly' && (
+                    <select
+                      value={reportYear}
+                      onChange={(e) => setReportYear(e.target.value)}
+                      className="min-h-[42px] rounded-xl border border-slate-200 bg-white px-3 text-xs font-mono text-slate-800"
+                    >
+                      {Array.from({length: 11}, (_, idx) => String(2022 + idx)).map((yr) => (
+                        <option key={yr} value={yr}>
+                          {yr}
+                        </option>
+                      ))}
+                    </select>
+                  )}
 
                   <button
                     type="button"
-                    onClick={() =>
-                      exportReportToPdf(
+                    onClick={() => {
+                      const selectedAgentName =
+                        selectedDailyAgentId === 'ALL'
+                          ? ''
+                          : `_${employees.find((e) => e.id === selectedDailyAgentId)?.fullName || ''}`;
+                      const title =
                         reportTab === 'daily'
-                          ? `Daily Report ${reportDate}`
+                          ? `Daily Report ${reportDate}${selectedAgentName}`
                           : reportTab === 'monthly'
-                          ? `Monthly Report ${reportMonth}`
-                          : 'Employee Collection Report',
-                        reportCollections,
-                        customers
-                      )
-                    }
+                          ? `Monthly Consolidated Report ${reportMonth}`
+                          : reportTab === 'yearly'
+                          ? `Yearly Consolidated Report ${reportYear}`
+                          : 'Employee Collection Report';
+                      exportReportToPdf(title, reportCollections, customers, employeeStats, reportTab);
+                    }}
                     className="inline-flex items-center gap-1.5 min-h-[42px] px-4 rounded-xl bg-emerald-800 text-white text-xs font-semibold hover:bg-emerald-900 whitespace-nowrap"
                   >
                     <FileText className="w-4 h-4" />
@@ -1082,17 +1690,21 @@ export default function App() {
 
                   <button
                     type="button"
-                    onClick={() =>
-                      exportReportToExcel(
+                    onClick={() => {
+                      const selectedAgentName =
+                        selectedDailyAgentId === 'ALL'
+                          ? ''
+                          : `_${employees.find((e) => e.id === selectedDailyAgentId)?.fullName || ''}`;
+                      const title =
                         reportTab === 'daily'
-                          ? `Daily Report ${reportDate}`
+                          ? `Daily Report ${reportDate}${selectedAgentName}`
                           : reportTab === 'monthly'
-                          ? `Monthly Report ${reportMonth}`
-                          : 'Employee Collection Report',
-                        reportCollections,
-                        customers
-                      )
-                    }
+                          ? `Monthly Consolidated Report ${reportMonth}`
+                          : reportTab === 'yearly'
+                          ? `Yearly Consolidated Report ${reportYear}`
+                          : 'Employee Collection Report';
+                      exportReportToExcel(title, reportCollections, customers, employeeStats);
+                    }}
                     className="inline-flex items-center gap-1.5 min-h-[42px] px-4 rounded-xl border border-slate-200 bg-white text-slate-800 text-xs font-semibold hover:bg-slate-50 whitespace-nowrap"
                   >
                     <FileSpreadsheet className="w-4 h-4 text-emerald-800" />
@@ -1103,7 +1715,13 @@ export default function App() {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="rounded-2xl bg-white border border-slate-200 p-5">
-                  <p className="text-xs text-slate-500">{t.totalCollected}</p>
+                  <p className="text-xs text-slate-500">
+                    {reportTab === 'monthly' || reportTab === 'yearly'
+                      ? t.consolidatedAllAgents
+                      : selectedDailyAgentId !== 'ALL' && reportTab === 'daily'
+                      ? employees.find((e) => e.id === selectedDailyAgentId)?.fullName || t.totalCollected
+                      : t.totalCollected}
+                  </p>
                   <p className="mt-1.5 font-mono text-2xl font-bold text-emerald-800 tabular-nums">
                     {formatINR(reportTotalCollected)}
                   </p>
@@ -1115,6 +1733,75 @@ export default function App() {
                   </p>
                 </div>
               </div>
+
+              {reportTab === 'daily' && isAdmin && dailyAgentBreakdown.length > 0 && (
+                <div className="space-y-2.5">
+                  <p className="text-xs font-semibold text-slate-600">
+                    {t.agentWiseSeparate} · {reportDate}
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                    {dailyAgentBreakdown.map((item) => {
+                      const active = selectedDailyAgentId === item.employee.id;
+                      return (
+                        <button
+                          key={item.employee.id}
+                          type="button"
+                          onClick={() =>
+                            setSelectedDailyAgentId((prev) =>
+                              prev === item.employee.id ? 'ALL' : item.employee.id
+                            )
+                          }
+                          className={`rounded-xl border p-4 text-left transition-colors ${
+                            active
+                              ? 'bg-emerald-50 border-emerald-700'
+                              : 'bg-white border-slate-200 hover:border-slate-300'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-sm font-bold text-slate-900 truncate">
+                              {item.employee.fullName}
+                            </span>
+                            <span className="font-mono text-sm font-bold text-emerald-800 tabular-nums shrink-0">
+                              {formatINR(item.total)}
+                            </span>
+                          </div>
+                          <p className="mt-1 font-mono text-xs text-slate-500">
+                            {item.count} {t.collectionsCount} · {item.employee.loginId}
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {reportTab === 'yearly' && yearlyMonthlyBreakdown.length > 0 && (
+                <div className="rounded-2xl bg-white border border-slate-200 overflow-x-auto">
+                  <div className="px-4 py-3 border-b border-slate-200 text-xs font-bold text-slate-700">
+                    {t.consolidatedAllAgents} · {reportYear}
+                  </div>
+                  <table className="w-full text-left border-collapse min-w-[420px]">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-xs font-semibold text-slate-500 bg-slate-50/70">
+                        <th className="py-2.5 px-4">{t.selectMonth}</th>
+                        <th className="py-2.5 px-4 text-right">{t.collectionsCount}</th>
+                        <th className="py-2.5 px-4 text-right">{t.totalCollected}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 text-sm">
+                      {yearlyMonthlyBreakdown.map((m) => (
+                        <tr key={m.month} className="hover:bg-slate-50">
+                          <td className="py-2.5 px-4 font-mono font-semibold text-slate-900">{m.month}</td>
+                          <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700">{m.count}</td>
+                          <td className="py-2.5 px-4 text-right font-mono font-bold text-emerald-800 tabular-nums">
+                            {formatINR(m.total)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
 
               {reportTab === 'employee' && isAdmin ? (
                 <div className="rounded-2xl bg-white border border-slate-200 overflow-x-auto">
@@ -1135,7 +1822,7 @@ export default function App() {
                           <td className="py-3.5 px-4">
                             <p className="font-semibold text-slate-900">{st.employee.fullName}</p>
                             <p className="text-xs text-slate-500 font-mono">
-                              {st.employee.loginId} · {st.employee.mobileNumber}
+                              {st.employee.loginId} · {st.employee.invitedEmail}
                             </p>
                           </td>
                           <td className="py-3.5 px-4 text-right font-mono tabular-nums">{st.customerCount}</td>
@@ -1210,23 +1897,29 @@ export default function App() {
           {/* EMPLOYEES VIEW (Admin Only) */}
           {activeTab === 'employees' && isAdmin && (
             <div className="space-y-4">
-              <div className="flex items-center justify-between gap-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="font-display text-lg font-bold text-slate-900">{t.employees}</h2>
-                  <p className="text-xs text-slate-500">
-                    {lang === 'en'
-                      ? 'Create employee logins and monitor daily EMI performance.'
-                      : 'कर्मचारी लॉगिन बनाएं और दैनिक ईएमआई प्रदर्शन की निगरानी करें।'}
-                  </p>
+                  <p className="text-xs text-slate-500">{t.onlyAdminCanEditCreds}</p>
                 </div>
-                <button
-                  type="button"
-                  onClick={openAddEmployeeModal}
-                  className="inline-flex items-center gap-2 min-h-[48px] px-5 rounded-xl bg-emerald-800 text-white text-sm font-bold hover:bg-emerald-900 whitespace-nowrap shrink-0"
-                >
-                  <UserPlus className="w-4 h-4" />
-                  {t.addEmployee}
-                </button>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={openAdminCredsModal}
+                    className="inline-flex items-center gap-2 min-h-[48px] px-4 rounded-xl border border-slate-200 bg-white text-slate-800 text-sm font-semibold hover:bg-slate-50 whitespace-nowrap shrink-0"
+                  >
+                    <KeyRound className="w-4 h-4 text-emerald-800" />
+                    {t.adminSettings}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={openAddEmployeeModal}
+                    className="inline-flex items-center gap-2 min-h-[48px] px-5 rounded-xl bg-emerald-800 text-white text-sm font-bold hover:bg-emerald-900 whitespace-nowrap shrink-0"
+                  >
+                    <UserPlus className="w-4 h-4" />
+                    {t.addEmployee}
+                  </button>
+                </div>
               </div>
 
               {employees.length === 0 ? (
@@ -1239,14 +1932,19 @@ export default function App() {
                   {employeeStats.map((st) => (
                     <div key={st.employee.id} className="rounded-2xl bg-white border border-slate-200 p-5 space-y-4">
                       <div className="flex items-start justify-between gap-3">
-                        <div>
-                          <h3 className="font-display text-base font-bold text-slate-900">{st.employee.fullName}</h3>
-                          <p className="font-mono text-xs text-slate-500">
+                        <div className="min-w-0">
+                          <h3 className="font-display text-base font-bold text-slate-900 truncate">
+                            {st.employee.fullName}
+                          </h3>
+                          <p className="font-mono text-xs text-slate-600 truncate">
+                            {st.employee.invitedEmail}
+                          </p>
+                          <p className="font-mono text-xs text-slate-500 mt-0.5">
                             ID: {st.employee.loginId} · {st.employee.mobileNumber} ·{' '}
                             {st.employee.isActive ? t.active : t.inactive}
                           </p>
                         </div>
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1.5 shrink-0">
                           <button
                             type="button"
                             onClick={() => openEditEmployeeModal(st.employee)}
@@ -1293,7 +1991,7 @@ export default function App() {
         </main>
       </div>
 
-      {/* Mobile Bottom Navigation Bar (Ergonomic thumb zone, compact 64px <= 15% cap) */}
+      {/* Mobile Bottom Navigation */}
       <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-30 h-16 bg-white/95 backdrop-blur-md border-t border-slate-200 grid grid-flow-col auto-cols-fr items-center px-1">
         {navItems.map((item) => {
           const active = activeTab === item.id;
@@ -1411,7 +2109,7 @@ export default function App() {
                     onChange={(e) => setCustAssignedEmpId(e.target.value)}
                     className="w-full min-h-[46px] rounded-xl border border-slate-300 bg-white px-3.5 text-sm"
                   >
-                    <option value="">-- Select Employee --</option>
+                    <option value="">-- Select Agent --</option>
                     {employees.map((emp) => (
                       <option key={emp.id} value={emp.id}>
                         {emp.fullName} ({emp.loginId})
@@ -1431,9 +2129,10 @@ export default function App() {
                 </button>
                 <button
                   type="submit"
-                  className="flex-1 min-h-[48px] rounded-xl bg-emerald-800 text-white text-sm font-bold hover:bg-emerald-900"
+                  disabled={submitting}
+                  className="flex-1 min-h-[48px] rounded-xl bg-emerald-800 text-white text-sm font-bold hover:bg-emerald-900 disabled:opacity-60"
                 >
-                  {t.save}
+                  {submitting ? '...' : t.save}
                 </button>
               </div>
             </form>
@@ -1441,10 +2140,78 @@ export default function App() {
         </div>
       )}
 
-      {/* Add / Edit Employee Modal (Admin Only) */}
+      {/* Manual Remove / Early Payoff Customer Confirmation Modal */}
+      {customerToDelete && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white border border-slate-200 p-6 space-y-4">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <h3 className="font-display text-lg font-bold text-slate-900">{t.deleteCustomerTitle}</h3>
+              <button
+                type="button"
+                onClick={() => setCustomerToDelete(null)}
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-600 leading-relaxed">{t.deleteCustomerDesc}</p>
+
+            <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-1.5 text-sm">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-slate-900">{customerToDelete.fullName}</span>
+                <span className="font-mono text-xs text-slate-500">{customerToDelete.mobileNumber}</span>
+              </div>
+              <div className="flex items-center justify-between gap-2 text-xs text-slate-600">
+                <span>{t.remainingBalance}</span>
+                <span className="font-mono font-bold text-slate-900 tabular-nums">
+                  {formatINR(customerToDelete.remainingBalance)}
+                </span>
+              </div>
+            </div>
+
+            <div className="space-y-2.5 pt-1">
+              {!customerToDelete.isClosed &&
+                customerToDelete.remainingBalance > 0 &&
+                !paidTodayByCustomerId.has(customerToDelete.id) && (
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => handleSettleAndDeleteCustomer(customerToDelete)}
+                    className="w-full min-h-[48px] rounded-xl bg-emerald-800 text-white text-sm font-bold hover:bg-emerald-900 disabled:opacity-60 px-4"
+                  >
+                    {submitting
+                      ? '...'
+                      : `${t.payoffAndRemoveCustomer} (${formatINR(customerToDelete.remainingBalance)})`}
+                  </button>
+                )}
+
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => handleDeleteCustomerDirectly(customerToDelete)}
+                className="w-full min-h-[48px] rounded-xl bg-red-600 text-white text-sm font-bold hover:bg-red-700 disabled:opacity-60 px-4"
+              >
+                {submitting ? '...' : t.removeCustomerOnly}
+              </button>
+
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => setCustomerToDelete(null)}
+                className="w-full min-h-[46px] rounded-xl border border-slate-200 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                {t.cancel}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Invite / Edit Agent Modal (Admin Only) */}
       {showEmployeeModal && isAdmin && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white border border-slate-200 p-6">
+          <div className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl bg-white border border-slate-200 p-6">
             <div className="flex items-center justify-between pb-4 border-b border-slate-100">
               <h3 className="font-display text-lg font-bold text-slate-900">
                 {editingEmployee ? t.editEmployee : t.addEmployee}
@@ -1466,24 +2233,35 @@ export default function App() {
                   required
                   value={empName}
                   onChange={(e) => setEmpName(e.target.value)}
+                  placeholder="Ramesh Verma"
                   className="w-full min-h-[46px] rounded-xl border border-slate-300 px-3.5 text-sm"
                 />
               </div>
 
-              {!editingEmployee && (
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">{t.loginId}</label>
-                  <input
-                    type="text"
-                    required
-                    minLength={3}
-                    value={empLoginId}
-                    onChange={(e) => setEmpLoginId(e.target.value)}
-                    placeholder="emp101"
-                    className="w-full min-h-[46px] rounded-xl border border-slate-300 px-3.5 text-sm font-mono"
-                  />
-                </div>
-              )}
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">{t.agentGmail}</label>
+                <input
+                  type="email"
+                  required
+                  value={empInvitedEmail}
+                  onChange={(e) => setEmpInvitedEmail(e.target.value)}
+                  placeholder="agent.name@gmail.com"
+                  className="w-full min-h-[46px] rounded-xl border border-slate-300 px-3.5 text-sm font-mono"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">{t.agentLoginId}</label>
+                <input
+                  type="text"
+                  required
+                  minLength={3}
+                  value={empLoginId}
+                  onChange={(e) => setEmpLoginId(e.target.value)}
+                  placeholder="emp101"
+                  className="w-full min-h-[46px] rounded-xl border border-slate-300 px-3.5 text-sm font-mono"
+                />
+              </div>
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">{t.mobileNumber}</label>
@@ -1499,7 +2277,11 @@ export default function App() {
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  {editingEmployee ? `${t.password} (leave blank to keep unchanged)` : t.password}
+                  {editingEmployee
+                    ? lang === 'en'
+                      ? `${t.password} (leave blank to keep unchanged)`
+                      : `${t.password} (बदलने के लिए नया लिखें)`
+                    : t.password}
                 </label>
                 <input
                   type="password"
@@ -1524,6 +2306,8 @@ export default function App() {
                 </label>
               )}
 
+              <p className="text-[11px] text-slate-500">{t.onlyAdminCanEditCreds}</p>
+
               <div className="pt-2 flex gap-3">
                 <button
                   type="button"
@@ -1534,9 +2318,90 @@ export default function App() {
                 </button>
                 <button
                   type="submit"
-                  className="flex-1 min-h-[48px] rounded-xl bg-emerald-800 text-white text-sm font-bold hover:bg-emerald-900"
+                  disabled={submitting}
+                  className="flex-1 min-h-[48px] rounded-xl bg-emerald-800 text-white text-sm font-bold hover:bg-emerald-900 disabled:opacity-60"
                 >
-                  {t.save}
+                  {submitting ? '...' : t.save}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Admin ID & Password Change Modal */}
+      {showAdminCredsModal && isAdmin && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white border border-slate-200 p-6">
+            <div className="flex items-center justify-between pb-4 border-b border-slate-100">
+              <h3 className="font-display text-lg font-bold text-slate-900">{t.changeAdminCredentials}</h3>
+              <button
+                type="button"
+                onClick={() => setShowAdminCredsModal(false)}
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveAdminCredentials} className="mt-4 space-y-3.5">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">{t.currentPassword}</label>
+                <input
+                  type="password"
+                  required
+                  value={adminCurrPass}
+                  onChange={(e) => setAdminCurrPass(e.target.value)}
+                  className="w-full min-h-[46px] rounded-xl border border-slate-300 px-3.5 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">{t.adminName}</label>
+                <input
+                  type="text"
+                  required
+                  value={adminNewName}
+                  onChange={(e) => setAdminNewName(e.target.value)}
+                  className="w-full min-h-[46px] rounded-xl border border-slate-300 px-3.5 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">{t.newLoginId}</label>
+                <input
+                  type="text"
+                  required
+                  minLength={3}
+                  value={adminNewLoginId}
+                  onChange={(e) => setAdminNewLoginId(e.target.value)}
+                  className="w-full min-h-[46px] rounded-xl border border-slate-300 px-3.5 text-sm font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">{t.newPassword}</label>
+                <input
+                  type="password"
+                  minLength={6}
+                  value={adminNewPass}
+                  onChange={(e) => setAdminNewPass(e.target.value)}
+                  placeholder="••••••"
+                  className="w-full min-h-[46px] rounded-xl border border-slate-300 px-3.5 text-sm"
+                />
+              </div>
+
+              <div className="pt-2 flex gap-3">
+                <button
+                  type="button"
+                  onClick={() => setShowAdminCredsModal(false)}
+                  className="flex-1 min-h-[48px] rounded-xl border border-slate-200 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  {t.cancel}
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="flex-1 min-h-[48px] rounded-xl bg-emerald-800 text-white text-sm font-bold hover:bg-emerald-900 disabled:opacity-60"
+                >
+                  {submitting ? '...' : t.save}
                 </button>
               </div>
             </form>

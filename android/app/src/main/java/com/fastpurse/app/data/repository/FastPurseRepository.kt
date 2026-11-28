@@ -57,6 +57,37 @@ class FastPurseRepository(private val db: FastPurseDatabase) {
             AuthSession.Admin(config.adminLoginId, config.adminName)
         }
 
+    suspend fun updateAdminCredentials(
+        currentPassword: String,
+        newLoginId: String,
+        newName: String,
+        newPassword: String?
+    ): Result<AuthSession.Admin> = runCatching {
+        val config = db.adminConfigDao().getAdminConfig()
+            ?: throw IllegalStateException("ADMIN_NOT_SETUP")
+        require(PasswordSecurity.verifyPassword(currentPassword, config.passwordHash)) {
+            "INVALID_CURRENT_PASSWORD"
+        }
+        val cleanLogin = newLoginId.trim().lowercase()
+        val cleanName = newName.trim().ifBlank { config.adminName }
+        require(cleanLogin.length >= 3) { "INVALID_LOGIN_ID" }
+
+        val nextHash = if (!newPassword.isNullOrBlank()) {
+            require(newPassword.length >= 6) { "PASSWORD_TOO_SHORT" }
+            PasswordSecurity.hashPassword(newPassword)
+        } else {
+            config.passwordHash
+        }
+
+        val updated = config.copy(
+            adminLoginId = cleanLogin,
+            adminName = cleanName,
+            passwordHash = nextHash
+        )
+        db.adminConfigDao().insertAdminConfig(updated)
+        AuthSession.Admin(updated.adminLoginId, updated.adminName)
+    }
+
     suspend fun loginEmployee(loginId: String, password: String): Result<AuthSession.Employee> =
         runCatching {
             val emp = db.employeeDao().findByLoginId(loginId.trim().lowercase())
@@ -167,7 +198,8 @@ class FastPurseRepository(private val db: FastPurseDatabase) {
         customerId: Long,
         collectorId: Long,
         collectorSyncId: String,
-        collectorName: String
+        collectorName: String,
+        customAmount: Double? = null
     ): Result<EmiCollectionEntity> = runCatching {
         val today = LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE)
         val nowTime = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss"))
@@ -181,7 +213,8 @@ class FastPurseRepository(private val db: FastPurseDatabase) {
             employeeName = collectorName,
             collectionDate = today,
             collectionTime = nowTime,
-            receiptNumber = receipt
+            receiptNumber = receipt,
+            customAmount = customAmount
         )
     }
 }

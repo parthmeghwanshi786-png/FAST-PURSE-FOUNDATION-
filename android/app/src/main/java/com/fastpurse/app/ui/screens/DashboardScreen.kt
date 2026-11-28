@@ -10,25 +10,33 @@ import androidx.compose.material.icons.filled.CurrencyRupee
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.fastpurse.app.R
+import com.fastpurse.app.data.local.EmiCollectionEntity
+import com.fastpurse.app.data.local.EmployeeEntity
 import com.fastpurse.app.ui.viewmodel.DashboardMetrics
 import java.text.NumberFormat
+import java.time.LocalDate
 import java.util.Locale
 
 @Composable
 fun DashboardScreen(
     metrics: DashboardMetrics,
     isAdmin: Boolean,
+    employees: List<EmployeeEntity> = emptyList(),
+    collections: List<EmiCollectionEntity> = emptyList(),
     onNavigateCollect: () -> Unit,
     onNavigateAddCustomer: () -> Unit,
     onNavigateReports: () -> Unit,
     onSyncBackup: () -> Unit
 ) {
     val inr = NumberFormat.getCurrencyInstance(Locale("en", "IN"))
+    val today = remember { LocalDate.now().toString() }
+    val todayCols = remember(collections, today) { collections.filter { it.collectionDate == today } }
 
     Column(
         modifier = Modifier
@@ -84,6 +92,34 @@ fun DashboardScreen(
             value = inr.format(metrics.totalOutstanding),
             modifier = Modifier.fillMaxWidth()
         )
+
+        if (isAdmin && employees.isNotEmpty()) {
+            Text(
+                text = "Agent-Wise Today Collection (Separate)",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold
+            )
+            employees.forEach { emp ->
+                val empCols = todayCols.filter { it.collectedByEmployeeId == emp.id }
+                val empTotal = empCols.sumOf { it.amountCollected }
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column {
+                            Text(emp.fullName, fontWeight = FontWeight.Bold)
+                            Text("${empCols.size} collections · ${emp.loginId}", style = MaterialTheme.typography.bodySmall)
+                        }
+                        Text(inr.format(empTotal), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+            }
+        }
 
         Spacer(Modifier.height(4.dp))
 

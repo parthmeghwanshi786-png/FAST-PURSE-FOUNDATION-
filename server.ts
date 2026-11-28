@@ -19,6 +19,7 @@ import {
   setupInitialAdmin,
   signToken,
   TokenPayload,
+  updateAdminCredentials,
   updateEmployee,
   verifyToken,
 } from './server/store.ts';
@@ -111,16 +112,17 @@ async function startServer() {
       return;
     }
 
-    const user =
+    const authResult =
       role === 'ADMIN'
         ? authenticateAdmin(loginId, password)
         : authenticateEmployee(loginId, password);
 
-    if (!user) {
-      res.status(401).json({error: 'Invalid credentials or inactive account'});
+    if (!authResult.user) {
+      res.status(401).json({error: authResult.reason || 'Invalid credentials or inactive account'});
       return;
     }
 
+    const user = authResult.user;
     const token = signToken({
       sub: user.id,
       role: user.role,
@@ -130,6 +132,28 @@ async function startServer() {
     });
 
     res.json({token, user});
+  });
+
+  app.put('/api/admin/credentials', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
+    try {
+      const body = req.body ?? {};
+      const updatedUser = updateAdminCredentials({
+        currentPassword: String(body.currentPassword || ''),
+        newLoginId: String(body.newLoginId || ''),
+        newName: String(body.newName || ''),
+        newPassword: typeof body.newPassword === 'string' ? body.newPassword : undefined,
+      });
+      const newToken = signToken({
+        sub: updatedUser.id,
+        role: updatedUser.role,
+        name: updatedUser.name,
+        loginId: updatedUser.loginId,
+        syncId: updatedUser.syncId,
+      });
+      res.json({token: newToken, user: updatedUser});
+    } catch (err) {
+      res.status(400).json({error: err instanceof Error ? err.message : 'Failed to update admin credentials'});
+    }
   });
 
   app.get('/api/bootstrap', requireAuth, (req: AuthedRequest, res) => {
@@ -216,10 +240,16 @@ async function startServer() {
         ? body.collectionTime
         : now.toTimeString().slice(0, 8);
 
+      const rawAmount =
+        body.amountCollected !== undefined && body.amountCollected !== null && body.amountCollected !== ''
+          ? Number(body.amountCollected)
+          : undefined;
+
       const result = collectDailyEmi({
         customerId: String(body.customerId || ''),
         collectionDate: today,
         collectionTime: time,
+        customAmount: rawAmount,
         requesterRole: user.role,
         requesterId: user.sub,
         requesterName: user.name,

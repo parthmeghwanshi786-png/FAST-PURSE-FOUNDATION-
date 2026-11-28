@@ -13,7 +13,7 @@ interface AdminConfigDao {
     @Query("SELECT * FROM admin_config WHERE id = 1 LIMIT 1")
     suspend fun getAdminConfig(): AdminConfigEntity?
 
-    @Insert(onConflict = OnConflictStrategy.ABORT)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAdminConfig(config: AdminConfigEntity)
 }
 
@@ -121,7 +121,8 @@ interface EmiCollectionDao {
         employeeName: String,
         collectionDate: String,
         collectionTime: String,
-        receiptNumber: String
+        receiptNumber: String,
+        customAmount: Double? = null
     ): EmiCollectionEntity {
         val existing = findCollectionForCustomerOnDate(customerId, collectionDate)
         if (existing != null) {
@@ -133,7 +134,14 @@ interface EmiCollectionDao {
             throw IllegalStateException("LOAN_ALREADY_CLOSED")
         }
 
-        val amountToCollect = minOf(customer.dailyEmiAmount, customer.remainingBalance)
+        val amountToCollect = if (customAmount != null) {
+            require(customAmount > 0.0 && customAmount <= customer.remainingBalance) {
+                "INVALID_CUSTOM_AMOUNT"
+            }
+            customAmount
+        } else {
+            minOf(customer.dailyEmiAmount, customer.remainingBalance)
+        }
         val newBalance = (customer.remainingBalance - amountToCollect).coerceAtLeast(0.0)
         val now = System.currentTimeMillis()
 

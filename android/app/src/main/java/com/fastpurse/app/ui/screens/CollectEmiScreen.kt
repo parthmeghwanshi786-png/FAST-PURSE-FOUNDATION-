@@ -4,11 +4,13 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.fastpurse.app.R
 import com.fastpurse.app.data.local.CustomerEntity
@@ -22,10 +24,11 @@ fun CollectEmiScreen(
     customers: List<CustomerEntity>,
     collections: List<EmiCollectionEntity>,
     latestReceipt: EmiCollectionEntity?,
-    onCollectEmi: (CustomerEntity) -> Unit,
+    onCollectEmi: (CustomerEntity, Double?) -> Unit,
     onDismissReceipt: () -> Unit
 ) {
     var query by remember { mutableStateOf("") }
+    val customAmounts = remember { mutableStateMapOf<Long, String>() }
     val today = remember { LocalDate.now().toString() }
     val paidTodayCustomerIds = remember(collections) {
         collections.filter { it.collectionDate == today }.map { it.customerId }.toSet()
@@ -54,7 +57,10 @@ fun CollectEmiScreen(
         LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             items(activeMatches, key = { it.id }) { cust ->
                 val alreadyPaidToday = paidTodayCustomerIds.contains(cust.id)
-                val collectAmount = minOf(cust.dailyEmiAmount, cust.remainingBalance)
+                val defaultDue = minOf(cust.dailyEmiAmount, cust.remainingBalance)
+                val inputText = customAmounts[cust.id] ?: defaultDue.toBigDecimal().stripTrailingZeros().toPlainString()
+                val parsedAmount = inputText.toDoubleOrNull()
+                val isAmountValid = parsedAmount != null && parsedAmount > 0.0 && parsedAmount <= cust.remainingBalance
 
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -66,19 +72,40 @@ fun CollectEmiScreen(
                         Text("${cust.mobileNumber} · ${cust.address}", style = MaterialTheme.typography.bodyMedium)
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            "Daily EMI: ${inr.format(collectAmount)} · Remaining: ${inr.format(cust.remainingBalance)}",
+                            "Scheduled EMI: ${inr.format(defaultDue)} · Remaining: ${inr.format(cust.remainingBalance)}",
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.SemiBold
                         )
+                        if (!alreadyPaidToday) {
+                            Spacer(Modifier.height(10.dp))
+                            OutlinedTextField(
+                                value = inputText,
+                                onValueChange = { customAmounts[cust.id] = it },
+                                label = { Text("Custom Amount (₹)") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                isError = !isAmountValid,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
                         Spacer(Modifier.height(12.dp))
                         Button(
-                            onClick = { onCollectEmi(cust) },
-                            enabled = !alreadyPaidToday,
+                            onClick = {
+                                if (isAmountValid) {
+                                    onCollectEmi(cust, parsedAmount)
+                                    customAmounts.remove(cust.id)
+                                }
+                            },
+                            enabled = !alreadyPaidToday && isAmountValid,
                             modifier = Modifier.fillMaxWidth().height(52.dp),
                             shape = RoundedCornerShape(12.dp)
                         ) {
                             Text(
-                                if (alreadyPaidToday) "Collected Today" else "Collect ${inr.format(collectAmount)}",
+                                if (alreadyPaidToday) {
+                                    "Collected Today"
+                                } else {
+                                    "Collect ${inr.format(parsedAmount ?: defaultDue)}"
+                                },
                                 fontWeight = FontWeight.Bold
                             )
                         }
